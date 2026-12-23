@@ -110,13 +110,32 @@ class SessionLocked(BudgetError):
 
 
 @dataclass(frozen=True)
+class Reservation:
+    """The ticket ``before_call`` returns for one permitted call.
+
+    Hand it back to ``after_call`` so that exactly this reservation is
+    released. ``tokens`` and ``cost_usd`` are the amounts held for the
+    call; an estimate that was not given is held as zero.
+    """
+
+    id: int
+    tokens: int
+    cost_usd: float
+
+
+@dataclass(frozen=True)
 class RecordEntry:
-    """One line of the append-only record."""
+    """One line of the append-only record.
+
+    ``session`` is the same on every line of one session. It is empty
+    for a line written by budgetgov 0.1.x, which had no such field.
+    """
 
     seq: int
     ts: float
     kind: str
     payload: Dict[str, Any] = field(default_factory=dict)
+    session: str = ""
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -124,4 +143,5 @@ class RecordEntry:
             "ts": self.ts,
             "kind": self.kind,
             "payload": self.payload,
+            "session": self.session,
         }

@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import unittest
 
 from tests import support
@@ -113,6 +115,28 @@ class CliRenderingSafety(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertNotIn(chr(0x200B), out)
         self.assertIn("<U+200B>", out)
+
+    def test_json_output_on_a_narrow_code_page(self):
+        # Before Python 3.15, output that is redirected on Windows uses
+        # the code page of the system. 0.1.0 crashed there.
+        path = support.temp_record_path()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "seq": 1, "ts": 0.0, "kind": "opened" + chr(0x200B),
+                "payload": {},
+            }) + "\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=root, PYTHONIOENCODING="cp1252")
+        for argv, rc in ((["verify", "--json"], 1), (["tail"], 0)):
+            with self.subTest(argv=argv):
+                r = subprocess.run(
+                    [sys.executable, "-m", "budgetgov", *argv, path],
+                    capture_output=True, env=env, timeout=30,
+                )
+                self.assertEqual(r.returncode, rc, r.stderr)
+                text = r.stdout.decode("ascii")
+                json.loads(text)
+                self.assertIn("\\u200b", text)
 
 
 if __name__ == "__main__":

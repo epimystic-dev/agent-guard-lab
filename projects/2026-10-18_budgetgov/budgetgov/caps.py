@@ -11,10 +11,19 @@ caps know how to compare a proposed addition against the bound.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Union
+from typing import Any, Union
 
 Number = Union[int, float]
+
+
+def _require_finite(value: Any, name: str) -> None:
+    # Every comparison with NaN is false, so a NaN cap would never trip.
+    if value != value or value in (math.inf, -math.inf):
+        raise ValueError(
+            name + " must be finite; pass None to Governor for no limit"
+        )
 
 
 @dataclass(frozen=True)
@@ -25,7 +34,7 @@ class TokenCap:
     name: str = "token"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.limit, int):
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int):
             raise TypeError("TokenCap.limit must be int")
         if self.limit < 0:
             raise ValueError("TokenCap.limit must be >= 0")
@@ -39,8 +48,11 @@ class TimeCap:
     name: str = "time"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.seconds, (int, float)):
+        if isinstance(self.seconds, bool) or not isinstance(
+            self.seconds, (int, float)
+        ):
             raise TypeError("TimeCap.seconds must be a number")
+        _require_finite(self.seconds, "TimeCap.seconds")
         if self.seconds <= 0:
             raise ValueError("TimeCap.seconds must be > 0")
 
@@ -53,7 +65,7 @@ class CallCap:
     name: str = "call"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.limit, int):
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int):
             raise TypeError("CallCap.limit must be int")
         if self.limit < 0:
             raise ValueError("CallCap.limit must be >= 0")
@@ -72,7 +84,10 @@ class SpendCap:
     name: str = "spend"
 
     def __post_init__(self) -> None:
-        if not isinstance(self.usd, (int, float)):
+        if isinstance(self.usd, bool) or not isinstance(
+            self.usd, (int, float)
+        ):
             raise TypeError("SpendCap.usd must be a number")
+        _require_finite(self.usd, "SpendCap.usd")
         if self.usd < 0:
             raise ValueError("SpendCap.usd must be >= 0")

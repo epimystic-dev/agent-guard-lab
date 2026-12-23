@@ -79,7 +79,7 @@ def _print_report(result, path: str, as_json: bool, out: TextIO) -> int:
                 } for f in result.findings
             ],
         }
-        out.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+        out.write(json.dumps(obj, ensure_ascii=True, sort_keys=True) + "\n")
     else:
         out.write("verdict: " + result.verdict.value + "\n")
         for f in result.findings:
@@ -141,14 +141,17 @@ def main(
     if ns.command == "tail":
         try:
             entries = load_record(ns.path)
-        except (OSError, ValueError) as e:
+            n = max(0, int(ns.count))
+            lines = [
+                json.dumps(e.to_json(), ensure_ascii=True, sort_keys=True)
+                for e in entries[-n:]
+            ]
+        # The parser may accept deeper nesting than the encoder.
+        except (OSError, ValueError, RecursionError) as e:
             err.write("budgetgov: cannot read " + ns.path + ": " + str(e) + "\n")
             return 2
-        n = max(0, int(ns.count))
-        for e in entries[-n:]:
-            out.write(json.dumps(
-                e.to_json(), ensure_ascii=False, sort_keys=True
-            ) + "\n")
+        for line in lines:
+            out.write(line + "\n")
         return 0
 
     err.write("budgetgov: unknown command " + str(ns.command) + "\n")

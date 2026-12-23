@@ -22,34 +22,129 @@ Design points worth stating up front:
   since the session's ``start_time`` (a monotonic clock), not the
   wall clock.
 
+- Bad numbers fail closed. NaN counts as plus infinity, so a
+  configured cap refuses it. A cap comparison never sees a NaN.
+
 - Thread safety. The session uses an RLock. Two threads that share
-  a session may call before_call / after_call concurrently; the
-  guard is still exact.
+  a session may call before_call / after_call concurrently. The
+  guard is exact when each after_call hands back the reservation
+  that its before_call returned. Without it, overlapping calls may
+  be refused too early, but the caps are never held too loosely.
 
 - Zero dependencies. Only the standard library.
 """
 
 from __future__ import annotations
 
+import itertools
+import math
+import operator
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, Set, Union
 
 from .caps import CallCap, SpendCap, TimeCap, TokenCap
 from .record import _RecordWriter
-from .types import BudgetExceeded, SessionLocked
+from .types import BudgetExceeded, Reservation, SessionLocked
+
+
+# Unique in the process, so a ticket of another session is never
+# mistaken for one of this session.
+_ticket_ids = itertools.count(1)
+
+
+def _amount(value: Any, name: str) -> float:
+    """Check one estimate or actual and return it as a float.
+
+    Accepts whatever float() accepts except bool and text, for example
+    numpy scalars and Decimal. NaN comes back as infinity.
+    """
+    if isinstance(value, bool) or not (
+        hasattr(type(value), "__float__") or hasattr(type(value), "__index__")
+    ):
+        raise TypeError(name + " must be a number")
+    try:
+        number = float(value)
+    except OverflowError:  # an int beyond the float range
+        number = math.inf if value > 0 else -math.inf
+    except ValueError:  # a signaling Decimal NaN
+        number = math.nan
+    if number != number:
+        return math.inf
+    if number < 0:
+        raise ValueError(name + " must be >= 0")
+    return number
+
+
+def _token_amount(value: Any, name: str) -> Union[int, float]:
+    """Like _amount, but a whole number: exact for integers, rounded up
+    for fractions. Only infinity stays a float."""
+    number = _amount(value, name)
+    if number == math.inf:
+        return number
+    try:
+        return operator.index(value)
+    except TypeError:
+        return math.ceil(number)
 
 
 @dataclass
 class _Counters:
-    tokens_used: int = 0
-    tokens_reserved: int = 0
+    """What was used, and what is held for the calls that are open.
+
+    Both dictionaries map a ticket id to an amount and have one entry
+    per open call. They are separate because a call that is settled
+    without a ticket gives back the smallest amount of each, and those
+    may stem from two different calls. ``tickets`` holds the ids that
+    may still be handed back.
+    """
+
+    tokens_used: Union[int, float] = 0
     calls_used: int = 0
-    calls_reserved: int = 0
     spend_used: float = 0.0
-    spend_reserved: float = 0.0
+    held_tokens: Dict[int, int] = field(default_factory=dict)
+    held_spend: Dict[int, float] = field(default_factory=dict)
+    tickets: Set[int] = field(default_factory=set)
+
+    @property
+    def calls_reserved(self) -> int:
+        return len(self.held_tokens)
+
+    @property
+    def tokens_reserved(self) -> int:
+        return sum(self.held_tokens.values())
+
+    @property
+    def spend_reserved(self) -> float:
+        try:
+            return math.fsum(self.held_spend.values())
+        except OverflowError:
+            return math.inf
+
+    def hold(self, ticket: Reservation) -> None:
+        self.held_tokens[ticket.id] = ticket.tokens
+        self.held_spend[ticket.id] = ticket.cost_usd
+        self.tickets.add(ticket.id)
+
+    def release(self, ticket: Optional[Reservation]) -> None:
+        """Give back what one call holds.
+
+        Without a ticket we cannot know which call finished. The
+        smallest amount is never more than that call had reserved, so
+        the rest still covers every call that is open. The same goes
+        for a ticket whose amount was given back for another call.
+        """
+        for held in (self.held_tokens, self.held_spend):
+            if ticket is not None and ticket.id in held:
+                del held[ticket.id]
+            else:
+                del held[min(held, key=held.__getitem__)]
+        if ticket is not None:
+            self.tickets.discard(ticket.id)
+        if not self.held_tokens:
+            self.tickets.clear()
 
 
 class Governor:
@@ -125,12 +220,24 @@ class Session:
                 "elapsed": time.monotonic() - self._start_monotonic,
             }
 
+    @property
+    def reserved(self) -> Dict[str, Any]:
+        """What is held for the calls that are still open."""
+        with self._lock:
+            return {
+                "tokens": self._counters.tokens_reserved,
+                "calls": self._counters.calls_reserved,
+                "spend": self._counters.spend_reserved,
+            }
+
     def before_call(
         self,
         estimated_tokens: Optional[int] = None,
         estimated_cost_usd: Optional[float] = None,
-    ) -> None:
+    ) -> Reservation:
         """Reserve one call against the caps. Raises on refusal.
+
+        Returns the ticket to hand to ``after_call``.
 
         Fail-closed rules:
 
@@ -142,6 +249,11 @@ class Session:
           counter adds 1, and the time cap is checked against the
           elapsed clock.
         - Any over-cap tuple refuses.
+        - An estimate of NaN or infinity is over any configured cap.
+          A dimension without a cap is not affected.
+
+        An estimate that is not a number raises TypeError and a
+        negative one ValueError; neither changes the session.
 
         On refusal the session is sealed and the record gets a
         ``refused`` line naming the first cap that tripped. Order of
@@ -155,10 +267,19 @@ class Session:
                     "session is sealed: " + str(self._seal)
                 )
 
+            tokens = (
+                None if estimated_tokens is None
+                else _token_amount(estimated_tokens, "estimated_tokens")
+            )
+            cost = (
+                None if estimated_cost_usd is None
+                else _amount(estimated_cost_usd, "estimated_cost_usd")
+            )
+
             self._check_time_cap()
             self._check_call_cap(adding=1)
             if self._gov.token_cap is not None:
-                if estimated_tokens is None:
+                if tokens is None:
                     self._refuse(
                         "token",
                         self._counters.tokens_used
@@ -168,11 +289,9 @@ class Session:
                         detail="estimated_tokens is required when a "
                                "TokenCap is configured",
                     )
-                if estimated_tokens < 0:
-                    raise ValueError("estimated_tokens must be >= 0")
-                self._check_token_cap(adding=estimated_tokens)
+                self._check_token_cap(adding=tokens)
             if self._gov.spend_cap is not None:
-                if estimated_cost_usd is None:
+                if cost is None:
                     self._refuse(
                         "spend",
                         self._counters.spend_used
@@ -182,20 +301,14 @@ class Session:
                         detail="estimated_cost_usd is required when a "
                                "SpendCap is configured",
                     )
-                if estimated_cost_usd < 0:
-                    raise ValueError("estimated_cost_usd must be >= 0")
-                self._check_spend_cap(adding=float(estimated_cost_usd))
+                self._check_spend_cap(adding=cost)
 
-            # Reservation accepted; book the reservations.
-            self._counters.calls_reserved += 1
-            if estimated_tokens is not None:
-                self._counters.tokens_reserved += int(estimated_tokens)
-            if estimated_cost_usd is not None:
-                self._counters.spend_reserved += float(estimated_cost_usd)
-
+            # Reservation accepted. Write it first: if the record
+            # cannot be written, the call is not permitted and must
+            # not stay booked.
             self._writer.write("reservation", {
-                "estimated_tokens": estimated_tokens,
-                "estimated_cost_usd": estimated_cost_usd,
+                "estimated_tokens": tokens,
+                "estimated_cost_usd": cost,
                 "used_before": {
                     "tokens": self._counters.tokens_used,
                     "calls": self._counters.calls_used,
@@ -203,59 +316,66 @@ class Session:
                 },
                 "elapsed": time.monotonic() - self._start_monotonic,
             })
+            # Infinity gets this far only in a dimension without a
+            # cap, where there is no limit to hold it against.
+            ticket = Reservation(
+                id=next(_ticket_ids),
+                tokens=0 if tokens is None or tokens == math.inf else tokens,
+                cost_usd=0.0 if cost is None or cost == math.inf else cost,
+            )
+            self._counters.hold(ticket)
+            return ticket
 
     def after_call(
         self,
         actual_tokens: int = 0,
         actual_cost_usd: float = 0.0,
+        reservation: Optional[Reservation] = None,
     ) -> None:
         """Reconcile actuals. If an actual overshoots a cap, the
         session is sealed - the overshot call completed, but the next
-        reservation will be refused.
+        reservation will be refused. An actual of NaN or infinity
+        overshoots any configured cap.
 
         Must be called exactly once per successful before_call. If the
         call failed after before_call returned, pass zeros - the
-        reservation still must be released or the counters drift and
-        BGR-003 will fire later.
+        reservation still must be released, or its amount stays held
+        for the rest of the session.
+
+        ``reservation`` is what before_call returned; exactly that
+        reservation is released. One that is unknown or already used
+        raises RuntimeError, anything else than a Reservation
+        TypeError. Without it, the smallest open token amount
+        and the smallest open cost are released: exact when one call is
+        open, on the safe side when several are.
+
+        All arguments are checked before any counter changes.
         """
         with self._lock:
             if self._counters.calls_reserved <= 0:
                 raise RuntimeError(
                     "after_call without a matching before_call"
                 )
-            if actual_tokens < 0:
-                raise ValueError("actual_tokens must be >= 0")
-            if actual_cost_usd < 0:
-                raise ValueError("actual_cost_usd must be >= 0")
+            if (
+                reservation is not None
+                and not isinstance(reservation, Reservation)
+            ):
+                raise TypeError("reservation must be a Reservation")
+            if (
+                reservation is not None
+                and reservation.id not in self._counters.tickets
+            ):
+                raise RuntimeError(
+                    "reservation is unknown or was already used"
+                )
+            tokens = _token_amount(actual_tokens, "actual_tokens")
+            cost = _amount(actual_cost_usd, "actual_cost_usd")
 
-            # Release the single-call reservation.
-            self._counters.calls_reserved -= 1
+            # Replace the reservation with the actuals.
+            self._counters.release(reservation)
             self._counters.calls_used += 1
-            # Replace token reservation with the actual, but do not
-            # under-count: we subtract whatever the matching
-            # reservation booked. We cannot know which reservation
-            # this call matches when there are concurrent sessions,
-            # so for simplicity we subtract an equal split of the
-            # outstanding reserved pool. The guarantee is that at
-            # steady state (reserved == 0), used is exact.
-            # In the common synchronous case, before_call and
-            # after_call pair 1:1 and this is exact.
-            if self._gov.token_cap is not None:
-                take = min(
-                    self._counters.tokens_reserved, int(actual_tokens),
-                )
-                self._counters.tokens_reserved = max(
-                    0, self._counters.tokens_reserved - take,
-                )
-            self._counters.tokens_used += int(actual_tokens)
-            if self._gov.spend_cap is not None:
-                take_s = min(
-                    self._counters.spend_reserved, float(actual_cost_usd),
-                )
-                self._counters.spend_reserved = max(
-                    0.0, self._counters.spend_reserved - take_s,
-                )
-            self._counters.spend_used += float(actual_cost_usd)
+            self._counters.tokens_used += tokens
+            self._counters.spend_used += cost
 
             # If an actual overshot a cap, seal now.
             overshoots: Dict[str, Any] = {}
@@ -361,7 +481,7 @@ class Session:
                 detail="call cap would be exceeded",
             )
 
-    def _check_token_cap(self, adding: int) -> None:
+    def _check_token_cap(self, adding: Union[int, float]) -> None:
         assert self._gov.token_cap is not None
         prospective = (
             self._counters.tokens_used

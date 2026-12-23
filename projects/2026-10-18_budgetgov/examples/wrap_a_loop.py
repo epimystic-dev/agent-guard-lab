@@ -8,8 +8,10 @@ that stops the loop.
 
 from __future__ import annotations
 
+import os
 import random
 import sys
+import tempfile
 
 from budgetgov import (
     BudgetExceeded,
@@ -21,34 +23,40 @@ from budgetgov import (
 )
 
 
-def fake_model_call(prompt_tokens: int):
-    out_tokens = random.randint(100, 400)
+def fake_model_call(rng: random.Random, prompt_tokens: int):
+    out_tokens = rng.randint(100, 400)
     return out_tokens, 0.001 * (prompt_tokens + out_tokens)
 
 
 def main() -> int:
+    rng = random.Random(0)  # the same run every time
+    record_path = os.path.join(
+        tempfile.mkdtemp(prefix="budgetgov_"), "budget.jsonl",
+    )
+    print("record:", record_path)
     gov = Governor(
         token_cap=TokenCap(10_000),
         call_cap=CallCap(20),
-        spend_cap=SpendCap(0.50),
+        spend_cap=SpendCap(5.00),
         time_cap=TimeCap(60.0),
-        record_path="budget.jsonl",
+        record_path=record_path,
     )
     with gov.session(label="demo") as s:
         for i in range(100):
-            prompt_tokens = random.randint(200, 600)
+            prompt_tokens = rng.randint(200, 600)
             try:
-                s.before_call(
+                ticket = s.before_call(
                     estimated_tokens=prompt_tokens + 500,
                     estimated_cost_usd=0.001 * (prompt_tokens + 500),
                 )
             except BudgetExceeded as e:
                 print("stopped at call", i, "by", e.cap_name, "cap")
                 return 0
-            out_tokens, cost = fake_model_call(prompt_tokens)
+            out_tokens, cost = fake_model_call(rng, prompt_tokens)
             s.after_call(
                 actual_tokens=prompt_tokens + out_tokens,
                 actual_cost_usd=cost,
+                reservation=ticket,
             )
     return 0
 

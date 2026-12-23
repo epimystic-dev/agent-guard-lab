@@ -18,19 +18,21 @@ Public surface (lab shared contract):
 - ``TokenCap`` / ``TimeCap`` / ``CallCap`` / ``SpendCap``    cap types
 - ``Governor``                    the governor itself
 - ``Session``                     the per-run handle
+- ``Reservation``                 the ticket of one permitted call
 - ``RecordEntry``                 one line of the record
 - ``load_record(path)`` / ``verify_record(path)``            readers
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .types import (
     BudgetError,
     BudgetExceeded,
     Finding,
     RecordEntry,
+    Reservation,
     Rule,
     ScanResult,
     SessionLocked,
@@ -58,6 +60,7 @@ __all__ = [
     "SpendCap",
     "Governor",
     "Session",
+    "Reservation",
     "RecordEntry",
     "load_record",
     "verify_record",

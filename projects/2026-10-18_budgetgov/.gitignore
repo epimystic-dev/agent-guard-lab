@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 .pytest_tmp/
+budget.jsonl
+*.lock
 build/
 dist/
 *.egg-info/
