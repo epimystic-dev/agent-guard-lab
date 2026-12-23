@@ -7,9 +7,16 @@ across test runs.
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import os
 import tempfile
 from typing import List
+
+from actionlog import ActionLog
+from actionlog.cli import main
+from actionlog.log import _canonical_bytes
 
 _PROJECT_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..")
@@ -49,3 +56,51 @@ def new_log_path() -> str:
     except OSError:
         pass
     return path
+
+
+def seeded_log(n: int = 3) -> str:
+    """Write n records to a new file and return its path."""
+    path = new_log_path()
+    log = ActionLog(path=path, clock=FixedClock())
+    for i in range(n):
+        log.append("evt-" + str(i), {"i": i})
+    log.close()
+    return path
+
+
+def read_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write_bytes(path: str, data: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def snapshot(path: str):
+    """The bytes of the log and of its sidecar (None if missing)."""
+    return tuple(
+        read_bytes(p) if os.path.exists(p) else None
+        for p in (path, path + ".head")
+    )
+
+
+def rule_ids(result) -> List[str]:
+    return [f.rule_id for f in result.scan.findings]
+
+
+def run_main(*args):
+    """Run the CLI in this process; return (rc, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    rc = main(list(args), stdout=out, stderr=err)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def reseal(line: bytes, **changes) -> bytes:
+    """Change fields of a stored line and give it a matching hash."""
+    d = json.loads(line)
+    d.update(changes)
+    del d["self_hash"]
+    d["self_hash"] = hashlib.sha256(_canonical_bytes(d)).hexdigest()
+    return _canonical_bytes(d)

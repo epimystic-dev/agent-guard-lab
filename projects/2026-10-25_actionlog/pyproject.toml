@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "actionlog"
-version = "0.1.0"
+version = "0.2.0"
 description = "An append-only, SHA-256 hash-chained action audit log for autonomous agents."
 readme = "README.md"
 requires-python = ">=3.9"

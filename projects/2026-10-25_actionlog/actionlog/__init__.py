@@ -7,17 +7,19 @@ Public surface:
 - ``Severity``                    enum: HIGH / MEDIUM / LOW / INFO
 - ``Verdict``                     enum: healthy / needs-attention / unhealthy / unknown
 - ``Finding`` / ``ScanResult``    shared verify-result types
-- ``Rule`` / ``ALL_RULES``        rule registry (AL-001..AL-009)
+- ``Rule`` / ``ALL_RULES``        rule registry (AL-001..AL-013)
 - ``ActionLog``                   the chain
 - ``Record``                      one entry on the chain
 - ``VerifyResult``                verify() return
 - ``TamperKind``                  the taxonomy of chain breaks
-- ``LogError`` / ``LogClosed``    append-side error types
+- ``Recovery``                    recover() return
+- ``LogError`` / ``LogClosed`` / ``LogIntegrityError`` /
+  ``LogLockTimeout``              append-side error types
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .log import ActionLog
 from .rules import ALL_RULES
@@ -27,7 +29,9 @@ from .types import (
     LogClosed,
     LogError,
     LogIntegrityError,
+    LogLockTimeout,
     Record,
+    Recovery,
     Rule,
     ScanResult,
     Severity,
@@ -46,10 +50,12 @@ __all__ = [
     "ALL_RULES",
     "ActionLog",
     "Record",
+    "Recovery",
     "VerifyResult",
     "TamperKind",
     "LogError",
     "LogClosed",
     "LogIntegrityError",
+    "LogLockTimeout",
     "GENESIS_PREV",
 ]

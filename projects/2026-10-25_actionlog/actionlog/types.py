@@ -42,6 +42,10 @@ class TamperKind(str, enum.Enum):
     EMPTY_LINE = "empty-line"
     MALFORMED_JSON = "malformed-json"
     MISSING_FIELD = "missing-field"
+    NON_CANONICAL_LINE = "non-canonical-line"
+    HEAD_MISSING = "head-missing"
+    ANCHOR_MISMATCH = "anchor-mismatch"
+    HEAD_LAGGING = "head-lagging"
 
 
 @dataclass(frozen=True)
@@ -114,19 +118,38 @@ class Record:
         }
 
 
+@dataclass(frozen=True)
+class Recovery:
+    """What ``ActionLog.recover()`` did.
+
+    - ``action``             none, newline-added, head-advanced or
+                             fragment-removed
+    - ``dropped_bytes``      length of the half-written line that was
+                             removed, otherwise 0
+    - ``dropped_sha256``     hex SHA-256 of those bytes, otherwise
+                             an empty string
+    """
+
+    action: str
+    dropped_bytes: int
+    dropped_sha256: str
+
+
 @dataclass
 class VerifyResult:
     """The output of ``ActionLog.verify()``.
 
     - ``ok``                 True if no tamper signal fired
-    - ``n_records``          number of records actually read from the
-                             log (useful when ``break_seq`` is None
-                             and the caller wants to know the depth)
+    - ``n_records``          number of verified records
     - ``break_seq``          seq of the first record where a break
                              was detected, or None if ok
     - ``break_kind``         TamperKind of the first break, or None
     - ``break_detail``       human-readable string naming the break
-    - ``scan``               ScanResult built from the above
+    - ``scan``               ScanResult with every finding, HIGH first
+                             and otherwise in file order; the three
+                             fields above describe its first one
+    - ``head``               ``seq:hash`` of the last verified record,
+                             or None if there is none
     """
 
     ok: bool
@@ -135,6 +158,7 @@ class VerifyResult:
     break_kind: Optional[TamperKind]
     break_detail: str
     scan: ScanResult
+    head: Optional[str] = None
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -144,6 +168,7 @@ class VerifyResult:
             "break_kind": self.break_kind.value if self.break_kind else None,
             "break_detail": self.break_detail,
             "scan": self.scan.to_json(),
+            "head": self.head,
         }
 
 
@@ -156,4 +181,17 @@ class LogClosed(LogError):
 
 
 class LogIntegrityError(LogError):
-    """Loading an existing file detected a break before any append."""
+    """An append or a recovery was refused because the log is damaged.
+
+    ``result`` is the VerifyResult that names the damage.
+    """
+
+    def __init__(
+        self, message: str, result: Optional[VerifyResult] = None,
+    ) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+class LogLockTimeout(LogError):
+    """Another writer held the log for longer than ``lock_timeout``."""
