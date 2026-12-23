@@ -2,7 +2,7 @@
 
 Exposes the lab's shared package surface (Severity, Verdict, Finding,
 ScanResult, Rule) alongside saferun's own result and error types
-(RunResult, RunRefused, RunTimedOut, RunOverLimit).
+(RunResult, RunRefused, RunTimedOut, RunOverLimit, RunSpawnFailed).
 """
 
 from __future__ import annotations
@@ -73,6 +73,13 @@ class RunResult:
     - ``elapsed_sec``            wall-clock elapsed (monotonic)
     - ``killed``                 True if the runner killed the process
                                  (timeout or output cap)
+    - ``executable``             absolute path of the file that was
+                                 started
+    - ``contained``              True if child processes of the
+                                 subprocess were contained, and none
+                                 is left
+    - ``scan``                   the ScanResult of a run that went
+                                 ahead: MEDIUM and INFO findings only
     """
 
     argv: Tuple[str, ...]
@@ -83,6 +90,11 @@ class RunResult:
     stderr_truncated: bool
     elapsed_sec: float
     killed: bool = False
+    executable: str = ""
+    contained: bool = False
+    scan: ScanResult = field(
+        default_factory=lambda: ScanResult((), Verdict.HEALTHY),
+    )
 
     def to_json(self) -> Dict[str, Any]:
         return {
@@ -94,6 +106,9 @@ class RunResult:
             "stderr_truncated": self.stderr_truncated,
             "elapsed_sec": self.elapsed_sec,
             "killed": self.killed,
+            "executable": self.executable,
+            "contained": self.contained,
+            "scan": self.scan.to_json(),
         }
 
 
@@ -120,7 +135,16 @@ class RunRefused(SafeRunError):
 
 
 class RunTimedOut(SafeRunError):
-    """The subprocess exceeded the configured timeout and was killed."""
+    """The subprocess exceeded the configured timeout and was killed.
+
+    ``result`` is a RunResult with the output captured so far.
+    """
+
+    def __init__(
+        self, message: str = "", result: Optional[RunResult] = None,
+    ) -> None:
+        super().__init__(message)
+        self.result = result
 
 
 class RunOverLimit(SafeRunError):
@@ -129,5 +153,30 @@ class RunOverLimit(SafeRunError):
     This exception is only raised when ``kill_on_output_cap=True``.
     By default saferun returns a truncated RunResult instead, which
     composes better with callers that want to inspect what the
-    process said before the cap tripped.
+    process said before the cap tripped. ``result`` is a RunResult
+    with the output captured so far.
     """
+
+    def __init__(
+        self, message: str = "", result: Optional[RunResult] = None,
+    ) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+class RunSpawnFailed(SafeRunError):
+    """The program could not be started; nothing was executed.
+
+    Raised when argv[0] names no file, and in place of the OSError,
+    ValueError (null byte in an argument) or TypeError (bad env) that
+    starting the subprocess would raise. ``errno`` is None if there
+    was no OS error.
+    """
+
+    def __init__(
+        self, message: str = "", argv0: str = "",
+        errno: Optional[int] = None,
+    ) -> None:
+        super().__init__(message)
+        self.argv0 = argv0
+        self.errno = errno

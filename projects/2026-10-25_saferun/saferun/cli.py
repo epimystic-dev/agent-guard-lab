@@ -7,13 +7,15 @@
                                 MEDIUM-only, 2 for HIGH or unreadable.
 - ``saferun run ...``           actually execute. rc = subprocess rc
                                 when it exits cleanly; rc 2 on
-                                refusal / timeout.
+                                refusal / timeout / output limit /
+                                failure to start.
 - Unknown flag                  rc 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 from typing import List, Optional, Sequence, TextIO
@@ -21,8 +23,11 @@ from typing import List, Optional, Sequence, TextIO
 from . import __version__
 from .runner import SafeRunner
 from .types import (
+    RunOverLimit,
     RunRefused,
+    RunSpawnFailed,
     RunTimedOut,
+    SafeRunError,
     ScanResult,
     Severity,
     Verdict,
@@ -59,8 +64,9 @@ def _build_parser() -> argparse.ArgumentParser:
     ):
         s = sub.add_parser(name, help=help_text)
         s.add_argument("--allowed", action="append", default=[],
-                       help="allowed command (basename or absolute path); "
-                            "repeat for multiple")
+                       help="allowed command (basename or path; a "
+                            "relative path is taken from the working "
+                            "directory); repeat for multiple")
         s.add_argument("--workdir", default=".",
                        help="working directory for the subprocess "
                             "(must exist)")
@@ -114,15 +120,25 @@ def main(
     args = list(sys.argv[1:]) if argv is None else list(argv)
     parser = _build_parser()
 
-    if "--help" in args or "-h" in args:
+    # Only the words before the subcommand are saferun's own; the words
+    # of the checked command may contain the same flags.
+    own = args
+    for i, a in enumerate(args):
+        if a in ("verify", "run"):
+            own = args[:i]
+            break
+
+    if "--help" in own or "-h" in own:
         parser.print_help(file=out)
         return 0
-    if "--version" in args:
+    if "--version" in own:
         out.write("saferun " + __version__ + "\n")
         return 0
 
     try:
-        ns = parser.parse_args(args)
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            ns = parser.parse_args(args)
     except SystemExit as e:
         return int(e.code) if e.code is not None else 0
 
@@ -160,6 +176,7 @@ def main(
             if ns.json:
                 out.write(json.dumps({
                     "refused": True,
+                    "message": str(e),
                     "scan": e.scan.to_json(),
                 }, sort_keys=True) + "\n")
             else:
@@ -167,14 +184,11 @@ def main(
                 _render_scan_text(e.scan, err)
             return 2
         except RunTimedOut as e:
-            if ns.json:
-                out.write(json.dumps({
-                    "timed_out": True,
-                    "message": str(e),
-                }, sort_keys=True) + "\n")
-            else:
-                err.write("saferun: timed out: " + str(e) + "\n")
-            return 2
+            return _report_failure("timed_out", e, ns.json, out, err)
+        except RunOverLimit as e:
+            return _report_failure("over_limit", e, ns.json, out, err)
+        except RunSpawnFailed as e:
+            return _report_failure("spawn_failed", e, ns.json, out, err)
 
         if ns.json:
             doc = result.to_json()
@@ -191,6 +205,20 @@ def main(
         return result.rc
 
     err.write("saferun: unknown command " + str(ns.command) + "\n")
+    return 2
+
+
+def _report_failure(
+    key: str, exc: SafeRunError, as_json: bool, out: TextIO, err: TextIO,
+) -> int:
+    if as_json:
+        out.write(json.dumps({
+            key: True,
+            "message": str(exc),
+        }, sort_keys=True) + "\n")
+    else:
+        err.write("saferun: " + key.replace("_", " ") + ": "
+                  + _render_char(str(exc)) + "\n")
     return 2
 
 

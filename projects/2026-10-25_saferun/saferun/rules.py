@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import sys
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .types import Finding, Rule, ScanResult, Severity, Verdict
 
@@ -25,6 +26,7 @@ from .types import Finding, Rule, ScanResult, Severity, Verdict
 # an argv were ever joined into a string and fed through shell=True.
 # saferun never does that, but we still surface them so a caller
 # notices if upstream code is building argv from untrusted text.
+# (Windows itself starts cmd.exe for a batch file; SR-011 covers that.)
 #
 # This set is narrow by design: only the control / substitution
 # operators that CHANGE control flow or substitute values under a
@@ -48,6 +50,11 @@ _SHELL_METACHARS = set("|&;<>$`\n\r")
 # to in cmd.exe (a literal '%'), so a '%%' pair does not match.
 _CMD_VARSUB_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%")
 
+# Characters that cmd.exe interprets in the arguments of a batch file,
+# in addition to everything below U+0020. SR-011 refuses them and does
+# not try to escape: cmd.exe has no complete way to escape them.
+_BATCH_UNSAFE = set('&|<>^%!()"')
+
 
 ALL_RULES: Tuple[Rule, ...] = (
     Rule("SR-001", Severity.HIGH,
@@ -61,9 +68,9 @@ ALL_RULES: Tuple[Rule, ...] = (
          "null byte"),
     Rule("SR-004", Severity.MEDIUM,
          "an argv element contains a shell metacharacter or a "
-         "cmd.exe %VAR% variable reference; harmless under saferun "
-         "(shell=False) but a signal upstream argv construction may "
-         "be building from untrusted text"),
+         "cmd.exe %VAR% variable reference; harmless unless argv[0] "
+         "is a batch file, but a signal upstream argv construction "
+         "may be building from untrusted text"),
     Rule("SR-005", Severity.HIGH,
          "workdir is missing or is not an existing directory"),
     Rule("SR-006", Severity.INFO,
@@ -77,9 +84,25 @@ ALL_RULES: Tuple[Rule, ...] = (
          "argv contains a null byte somewhere other than argv[0] "
          "(POSIX exec rejects it; signalled early)"),
     Rule("SR-010", Severity.MEDIUM,
-         "argv[0] is an absolute path and allowed_commands contains "
-         "only basenames; the resolution rule treated the basename "
-         "as the match key"),
+         "argv[0] is an absolute path outside the working directory "
+         "and only its basename is in allowed_commands"),
+    Rule("SR-011", Severity.HIGH,
+         "argv[0] is a Windows batch file and an argument contains a "
+         "character that cmd.exe interprets; it could run a second "
+         "command"),
+    Rule("SR-012", Severity.MEDIUM,
+         "argv[0] is a Windows batch file; Windows starts cmd.exe to "
+         "run it"),
+    Rule("SR-013", Severity.HIGH,
+         "only the basename of argv[0] is in allowed_commands, and "
+         "argv[0] is a relative path or names a file inside the "
+         "working directory"),
+    Rule("SR-014", Severity.INFO,
+         "child processes of the subprocess were not contained in "
+         "this run"),
+    Rule("SR-015", Severity.INFO,
+         "a path in allowed_commands names a file inside the working "
+         "directory; whoever can write there can replace it"),
 )
 
 
@@ -104,27 +127,141 @@ def _basename_of(cmd: str) -> str:
     return os.path.basename(cmd)
 
 
-def _normalise_allowlist(allowed: Sequence[str]) -> Tuple[set, set]:
-    """Return (basenames, absolute_paths) from the allowlist.
+def is_batch_file(path: str) -> bool:
+    """True if Windows would hand ``path`` to cmd.exe. Windows ignores
+    trailing dots and spaces in a file name."""
+    return path.rstrip(". ").lower().endswith((".bat", ".cmd"))
 
-    An entry with a path separator becomes an absolute-path match
-    key (realpath-normalised); any other entry is a basename match
-    key.
+
+def _is_path(cmd: str) -> bool:
+    return (
+        "/" in cmd or "\\" in cmd
+        or (os.name == "nt" and bool(os.path.splitdrive(cmd)[0]))
+    )
+
+
+def _is_absolute(path: str) -> bool:
+    if os.name == "nt":
+        # Not os.path.isabs: before Python 3.13 it accepts '/x', which
+        # still depends on the current drive.
+        drive, rest = os.path.splitdrive(path)
+        return bool(drive) and rest[:1] in ("/", "\\")
+    return path.startswith("/")
+
+
+def child_search_path(env: Optional[Mapping[str, str]]) -> str:
+    """The directories in which a bare argv[0] is looked up, for a
+    child that gets the environment ``env``."""
+    path: Any = None
+    for key, value in (env or {}).items():
+        if key == "PATH" or (
+            os.name == "nt" and isinstance(key, str)
+            and key.upper() == "PATH"
+        ):
+            path = value
+    if not isinstance(path, str):
+        path = None  # a bad env is reported when the child is started
+    if os.name == "nt":
+        return os.pathsep.join([
+            os.path.dirname(sys.executable or ""),
+            path or "",
+            os.environ.get("PATH", ""),
+        ])
+    return os.defpath if path is None else path
+
+
+def resolve_argv0(
+    cmd: str, workdir: str, search_path: str,
+) -> Optional[str]:
+    """Return the absolute path of the one file that ``run()`` starts
+    for ``cmd``, or None if a bare name is not found.
+
+    A path is taken from ``workdir`` and need not exist. A bare name
+    is searched in the absolute entries of ``search_path``, never in
+    the current directory.
+    """
+    if _is_path(cmd):
+        path = cmd
+        if not _is_absolute(cmd):
+            try:
+                path = os.path.join(os.getcwd(), workdir, cmd)
+            except OSError:
+                return None  # the current directory was deleted
+            if os.name != "nt" and ".." not in path.split("/"):
+                path = os.path.abspath(path)
+        if os.name == "nt":
+            # Windows normalises a path before it starts the file, so
+            # 'x\t.cmd\.' is 'x\t.cmd'. Check and start that path.
+            path = os.path.abspath(path)
+        # Windows also finds 'x\tool.exe' under the name 'x\tool'.
+        if (
+            os.name == "nt" and not os.path.splitext(path)[1]
+            and not os.path.isfile(path) and os.path.isfile(path + ".exe")
+        ):
+            path += ".exe"
+        return path
+
+    name = cmd
+    if os.name == "nt" and not os.path.splitext(name)[1]:
+        name += ".exe"
+    for folder in search_path.split(os.pathsep):
+        if not _is_absolute(folder):
+            continue
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _real(path: str) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return os.path.normcase(path)
+
+
+def _is_inside(path: str, folder: str) -> bool:
+    """True if the real path of ``path`` or of its parent folder lies
+    under the real path of ``folder``. Folders are also compared by
+    identity, because one folder can have several real paths on
+    Windows (extended-length prefix, network share)."""
+    top = _real(folder)
+    for real in (_real(path), os.path.join(_real(os.path.dirname(path)), "x")):
+        parent = os.path.dirname(real)
+        while True:
+            if parent == top:
+                return True
+            try:
+                if os.path.samefile(parent, folder):
+                    return True
+            except (OSError, ValueError):
+                pass
+            if parent == os.path.dirname(parent):
+                break
+            parent = os.path.dirname(parent)
+    return False
+
+
+def _normalise_allowlist(
+    allowed: Sequence[str], workdir: str,
+) -> Tuple[set, Dict[str, str]]:
+    """Return (basenames, paths) from the allowlist.
+
+    An entry with a path separator is a path entry, taken from the
+    working directory if it is relative; ``paths`` maps its real path
+    to the entry. Any other entry is a basename match key.
     """
     basenames: set = set()
-    abs_paths: set = set()
+    paths: Dict[str, str] = {}
     for a in allowed:
         if not isinstance(a, str) or not a:
             continue
         has_sep = ("/" in a) or ("\\" in a)
         if has_sep:
-            try:
-                abs_paths.add(os.path.realpath(a))
-            except (OSError, ValueError):
-                abs_paths.add(a)
+            paths[_real(resolve_argv0(a, workdir, "") or a)] = a
         else:
             basenames.add(a)
-    return basenames, abs_paths
+    return basenames, paths
 
 
 def shape_check(
@@ -134,11 +271,39 @@ def shape_check(
     timeout_sec: Any,
     max_output_bytes: Any,
     env_passthrough: bool,
+    platform: Optional[str] = None,
+    search_path: Optional[str] = None,
 ) -> ScanResult:
     """Run every static invariant against the given shape; return a
     ScanResult. Any HIGH finding yields verdict ``unhealthy``;
     MEDIUM-only yields ``needs-attention``; else ``healthy``.
+
+    ``platform`` (default ``os.name``) selects whether the batch-file
+    rules apply. ``search_path`` is where a bare argv[0] is looked up;
+    the default is the one of a child without a PATH.
     """
+    return check_and_resolve(
+        argv, allowed_commands, workdir, timeout_sec, max_output_bytes,
+        env_passthrough, platform, search_path,
+    )[0]
+
+
+def check_and_resolve(
+    argv: Any,
+    allowed_commands: Sequence[str],
+    workdir: Optional[str],
+    timeout_sec: Any,
+    max_output_bytes: Any,
+    env_passthrough: bool,
+    platform: Optional[str] = None,
+    search_path: Optional[str] = None,
+) -> Tuple[ScanResult, Optional[str]]:
+    """``shape_check``, plus the absolute path of the file that was
+    checked, so that ``run()`` starts that file and no other."""
+    if platform is None:
+        platform = os.name
+    if search_path is None:
+        search_path = child_search_path(None)
     findings: List[Finding] = []
 
     # SR-001: argv must be a list / tuple of str
@@ -150,7 +315,7 @@ def shape_check(
             where="argv",
         ))
         # Can't check further without an iterable of strings.
-        return _finalise(findings)
+        return _finalise(findings), None
 
     try:
         arglist = list(argv)
@@ -160,7 +325,7 @@ def shape_check(
             "argv is not iterable; a list / tuple of strings is required",
             where="argv",
         ))
-        return _finalise(findings)
+        return _finalise(findings), None
 
     if not arglist:
         findings.append(_finding(
@@ -168,7 +333,7 @@ def shape_check(
             "argv is empty; argv[0] is required",
             where="argv",
         ))
-        return _finalise(findings)
+        return _finalise(findings), None
 
     for i, a in enumerate(arglist):
         if not isinstance(a, str):
@@ -180,11 +345,16 @@ def shape_check(
             ))
 
     if any(f.rule_id == "SR-001" for f in findings):
-        return _finalise(findings)
+        return _finalise(findings), None
 
     cmd0 = arglist[0]
     base0 = _basename_of(cmd0)
-    base_set, abs_set = _normalise_allowlist(allowed_commands or ())
+    # SR-005 reports a workdir that is not a string.
+    wd = workdir if isinstance(workdir, str) else "."
+    base_set, path_entries = _normalise_allowlist(
+        allowed_commands or (), wd,
+    )
+    target = resolve_argv0(cmd0, wd, search_path)
 
     # SR-003: traversal / null bytes in argv[0].
     # Both '/' and '\\' are valid path separators on Windows, and
@@ -202,21 +372,10 @@ def shape_check(
             where="argv[0]",
         ))
 
-    # SR-002 / SR-010: allowlist membership
-    allowed = False
-    if base0 in base_set:
-        allowed = True
-    else:
-        # Absolute-path allowlist: compare realpath.
-        try:
-            resolved = os.path.realpath(cmd0)
-        except (OSError, ValueError):
-            resolved = cmd0
-        if resolved in abs_set:
-            allowed = True
-        elif cmd0 in abs_set:
-            allowed = True
-    if not allowed:
+    # SR-002: allowlist membership
+    by_path = target is not None and _real(target) in path_entries
+    by_name = base0 in base_set
+    if not by_path and not by_name:
         findings.append(_finding(
             "SR-002",
             "argv[0] basename '" + base0 + "' is not in the allowlist "
@@ -224,15 +383,65 @@ def shape_check(
             where="argv[0]",
         ))
 
-    # SR-010: argv[0] is absolute and only basename matched
-    is_absolute_argv0 = os.path.isabs(cmd0)
-    if is_absolute_argv0 and base0 in base_set and not abs_set:
-        findings.append(_finding(
-            "SR-010",
-            "argv[0] is absolute path '" + cmd0
-            + "' but allowlist contains only basenames; matched by basename",
-            where="argv[0]",
-        ))
+    # SR-013 / SR-010: only the basename matched
+    if by_name and not by_path:
+        if _is_path(cmd0) and not _is_absolute(cmd0):
+            findings.append(_finding(
+                "SR-013",
+                "argv[0] is relative path '" + cmd0
+                + "'; only its basename is in the allowlist",
+                where="argv[0]",
+            ))
+        elif target is not None and _is_inside(target, wd):
+            findings.append(_finding(
+                "SR-013",
+                "argv[0] names '" + target + "' inside the working "
+                "directory; only its basename is in the allowlist",
+                where="argv[0]",
+            ))
+        elif _is_path(cmd0):
+            findings.append(_finding(
+                "SR-010",
+                "argv[0] is absolute path '" + cmd0
+                + "' but only its basename is in the allowlist",
+                where="argv[0]",
+            ))
+
+    # SR-015: replaceable path entries (informational)
+    for real, entry in path_entries.items():
+        if _is_inside(real, wd):
+            findings.append(_finding(
+                "SR-015",
+                "allowed path '" + entry + "' is inside the working "
+                "directory; whoever can write there can replace it",
+                where="allowed_commands",
+            ))
+
+    # SR-011 / SR-012: Windows runs a batch file through cmd.exe
+    if platform == "nt" and (
+        is_batch_file(cmd0) or is_batch_file(target or "")
+    ):
+        unsafe = [
+            i for i, a in enumerate(arglist[1:], start=1)
+            if any(c in _BATCH_UNSAFE or c < " " for c in a)
+        ]
+        # The path itself is quoted for cmd.exe, but it expands
+        # variables inside quotes too and would run another file.
+        if any(c in "%!" for c in target or cmd0):
+            unsafe.insert(0, 0)
+        for i in unsafe:
+            findings.append(_finding(
+                "SR-011",
+                "argv[" + str(i) + "] contains a character that cmd.exe "
+                "interprets, and argv[0] is a batch file",
+                where="argv[" + str(i) + "]",
+            ))
+        if not unsafe:
+            findings.append(_finding(
+                "SR-012",
+                "argv[0] is a batch file; Windows starts cmd.exe to run it",
+                where="argv[0]",
+            ))
 
     # SR-009: null bytes anywhere else in argv
     for i, a in enumerate(arglist[1:], start=1):
@@ -254,8 +463,8 @@ def shape_check(
             findings.append(_finding(
                 "SR-004",
                 "argv[" + str(i)
-                + "] contains a shell metacharacter; harmless "
-                "under shell=False, flagged for upstream review",
+                + "] contains a shell metacharacter; harmless unless "
+                "argv[0] is a batch file, flagged for upstream review",
                 where="argv[" + str(i) + "]",
             ))
         elif _CMD_VARSUB_RE.search(a):
@@ -263,7 +472,8 @@ def shape_check(
                 "SR-004",
                 "argv[" + str(i)
                 + "] contains a cmd.exe variable reference (%VAR%); "
-                "harmless under shell=False, flagged for upstream review",
+                "harmless unless argv[0] is a batch file, flagged for "
+                "upstream review",
                 where="argv[" + str(i) + "]",
             ))
 
@@ -322,7 +532,7 @@ def shape_check(
             where="env",
         ))
 
-    return _finalise(findings)
+    return _finalise(findings), target
 
 
 def _finalise(findings: List[Finding]) -> ScanResult:

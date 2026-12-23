@@ -5,17 +5,19 @@ output cap, env policy) and provides two entry points:
 
 - ``verify(argv)``   returns a ScanResult, raises nothing
 - ``run(argv)``      returns a RunResult or raises RunRefused /
-                     RunTimedOut
+                     RunTimedOut / RunOverLimit / RunSpawnFailed
 
 Design points worth stating up front:
 
 - shell=False, always. The runner never accepts a string argv, never
   calls out to /bin/sh or cmd.exe. If a caller wants a shell, they do
-  not get it here.
+  not get it here. Windows itself starts cmd.exe for a batch file;
+  the shape check refuses arguments that cmd.exe would interpret.
 
-- Allowlist on argv[0]. The basename is matched; absolute paths are
-  resolved to realpath for the comparison. A caller may put either
-  basenames or absolute paths in ``allowed_commands``.
+- Allowlist on argv[0]. A basename in ``allowed_commands`` matches the
+  last part of argv[0]; a path matches the same real file. argv[0] is
+  looked up once, never in the current directory, and the file that
+  was checked is the file that is started.
 
 - Fail-closed on shape errors. Any HIGH finding from ``shape_check``
   refuses the run. The caller gets a ``RunRefused`` carrying the full
@@ -24,6 +26,10 @@ Design points worth stating up front:
 - Hard timeout and output caps. The subprocess is read in a separate
   thread so a stream that passes the cap can be stopped without
   waiting for the process to exit.
+
+- The whole process tree ends with the run. The subprocess is the
+  leader of its own session on POSIX systems and in a job object on
+  Windows. ``contain_tree=False`` turns that off.
 
 - Minimal env by default. Only ``PATH`` is set, to a conservative
   default per platform. A caller who needs ``PATH`` extensions sets
@@ -34,18 +40,26 @@ Design points worth stating up front:
 
 from __future__ import annotations
 
+import errno
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, Iterable, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from .rules import shape_check
+from .rules import (
+    _finding,
+    check_and_resolve,
+    child_search_path,
+    is_batch_file,
+)
 from .types import (
     RunOverLimit,
     RunRefused,
     RunResult,
+    RunSpawnFailed,
     RunTimedOut,
     ScanResult,
     Severity,
@@ -75,6 +89,77 @@ def _default_env() -> Dict[str, str]:
     return {"PATH": _DEFAULT_PATH_POSIX}
 
 
+def _popen_args(arglist: List[str], target: str) -> Union[List[str], str]:
+    if os.name == "nt" and is_batch_file(target):
+        # cmd.exe looks at the command line, not at ``executable``: it
+        # would search a bare name in the working directory first. Give
+        # it the checked file. It also removes the outermost quotes, so
+        # the whole line needs a pair of its own.
+        return '""' + target + '" ' + subprocess.list2cmdline(
+            arglist[1:]) + '"'
+    return arglist
+
+
+class _ProcessTree:
+    """A started subprocess together with everything it starts."""
+
+    def __init__(
+        self, args: Union[List[str], str], contain: bool, **popen_kwargs: Any,
+    ) -> None:
+        self._job: Any = None
+        self.contained = False
+        if contain and os.name == "nt":
+            try:
+                from ._winjob import Job
+                self._job = Job()
+            except (ImportError, AttributeError, OSError):
+                pass  # go on without containment; SR-014 reports it
+        try:
+            if self._job is not None:
+                self.proc = self._job.start(args, **popen_kwargs)
+                self.contained = self._job.assigned
+            else:
+                self.contained = contain and os.name != "nt"
+                self.proc = subprocess.Popen(  # noqa: S603 (allowlist enforced)
+                    args, start_new_session=self.contained, **popen_kwargs,
+                )
+        except BaseException:
+            self.close()
+            raise
+
+    def kill_tree(self) -> bool:
+        """Kill the subprocess and everything it started; return True
+        if nothing is left. Without containment only the direct child
+        is killed, and the result is False."""
+        gone = False
+        if self.contained:
+            if self._job is not None:
+                gone = self._job.terminate()
+            else:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                    gone = True
+                except ProcessLookupError:
+                    gone = True
+                except PermissionError:
+                    pass
+        try:
+            self.proc.kill()
+        except OSError:
+            pass
+        return gone
+
+    def close(self) -> None:
+        if self._job is not None:
+            self._job.close()
+
+
+def _join(threads: Sequence[threading.Thread], seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    for t in threads:
+        t.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
 class SafeRunner:
     """Policy-carrying runner. One instance per policy.
 
@@ -91,7 +176,13 @@ class SafeRunner:
         env: Optional[Dict[str, str]] = None,
         env_passthrough: bool = False,
         kill_on_output_cap: bool = False,
+        contain_tree: bool = True,
     ) -> None:
+        if isinstance(allowed_commands, (str, bytes)):
+            raise TypeError(
+                "allowed_commands must be a list / tuple of strings, "
+                "not a string"
+            )
         self.allowed_commands: Tuple[str, ...] = tuple(allowed_commands)
         self.workdir: str = workdir
         self.timeout_sec: float = float(timeout_sec)
@@ -101,21 +192,22 @@ class SafeRunner:
         )
         self.env_passthrough: bool = bool(env_passthrough)
         self.kill_on_output_cap: bool = bool(kill_on_output_cap)
+        self.contain_tree: bool = bool(contain_tree)
 
     # ---- public API ----
 
     def verify(self, argv: Any) -> ScanResult:
-        return shape_check(
-            argv=argv,
-            allowed_commands=self.allowed_commands,
-            workdir=self.workdir,
-            timeout_sec=self.timeout_sec,
-            max_output_bytes=self.max_output_bytes,
-            env_passthrough=self.env_passthrough,
-        )
+        return self._check(argv, self._compose_env())[0]
 
     def run(self, argv: Any) -> RunResult:
-        scan = self.verify(argv)
+        if not isinstance(argv, (str, bytes)):
+            # Check and start the same words, also for an iterator.
+            try:
+                argv = list(argv)
+            except TypeError:
+                pass  # SR-001 reports it
+        env = self._compose_env()
+        scan, target = self._check(argv, env)
         for f in scan.findings:
             if f.severity == Severity.HIGH:
                 raise RunRefused(scan=scan, message=f.message)
@@ -125,20 +217,34 @@ class SafeRunner:
         arglist = list(argv)
         argv_t = tuple(arglist)
 
-        env = self._compose_env()
+        if target is None:
+            raise RunSpawnFailed(
+                "program '" + arglist[0] + "' was not found",
+                argv0=arglist[0], errno=errno.ENOENT,
+            )
 
         start = time.monotonic()
-        proc = subprocess.Popen(  # noqa: S603 (allowlist enforced)
-            arglist,
-            cwd=self.workdir,
-            env=env,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0,
-            close_fds=True,
-        )
+        try:
+            tree = _ProcessTree(
+                _popen_args(arglist, target),
+                contain=self.contain_tree,
+                executable=target,
+                cwd=self.workdir,
+                env=env,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                close_fds=True,
+            )
+        except (OSError, ValueError, TypeError) as e:
+            raise RunSpawnFailed(
+                "program '" + arglist[0] + "' could not be started: "
+                + str(e),
+                argv0=arglist[0], errno=getattr(e, "errno", None),
+            ) from e
+        proc = tree.proc
 
         stdout_buf = bytearray()
         stderr_buf = bytearray()
@@ -159,25 +265,26 @@ class SafeRunner:
                         trunc["flag"] = True
                         if kill_on_cap and proc.poll() is None:
                             cap_kill_flag["flag"] = True
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
+                            tree.kill_tree()
                         continue
                     if len(chunk) > remaining:
                         buf.extend(chunk[:remaining])
                         trunc["flag"] = True
                         if kill_on_cap and proc.poll() is None:
                             cap_kill_flag["flag"] = True
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
+                            tree.kill_tree()
                     else:
                         buf.extend(chunk)
             except (OSError, ValueError):
                 # Pipe closed on process kill.
                 pass
+            finally:
+                # Only here: on Windows, closing a pipe that a thread
+                # is still reading blocks until the last writer exits.
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
         t_out = threading.Thread(
             target=_reader, args=(proc.stdout, stdout_buf, stdout_trunc),
@@ -187,38 +294,69 @@ class SafeRunner:
             target=_reader, args=(proc.stderr, stderr_buf, stderr_trunc),
             daemon=True,
         )
-        t_out.start()
-        t_err.start()
 
         killed = False
         timed_out = False
+        contained = False
         try:
-            proc.wait(timeout=self.timeout_sec)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            killed = True
-            timed_out = True
+            t_out.start()
+            t_err.start()
             try:
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=self.timeout_sec)
             except subprocess.TimeoutExpired:
-                # Last-resort: cannot do more than kill() + wait().
-                pass
+                tree.kill_tree()
+                killed = True
+                timed_out = True
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    # Last-resort: cannot do more than kill() + wait().
+                    pass
+
+            # Let the readers finish, then stop whatever the subprocess
+            # left behind; it may still hold the pipes open.
+            _join((t_out, t_err), 2.0)
+            contained = tree.kill_tree()
+            _join((t_out, t_err), 1.0)
+        except BaseException:
+            tree.kill_tree()
+            raise
+        finally:
+            tree.close()
 
         if cap_kill_flag["flag"]:
             killed = True
 
-        t_out.join(timeout=2.0)
-        t_err.join(timeout=2.0)
-
-        # Close the pipes so FDs do not leak.
-        for s in (proc.stdout, proc.stderr):
-            if s is not None:
-                try:
-                    s.close()
-                except OSError:
-                    pass
-
         elapsed = time.monotonic() - start
+
+        if not contained:
+            scan = ScanResult(
+                findings=scan.findings + (_finding(
+                    "SR-014",
+                    "contain_tree=False; programs that the subprocess "
+                    "started may still be running"
+                    if not self.contain_tree else
+                    "programs that the subprocess started could not be "
+                    "contained and may still be running",
+                    where="contain_tree",
+                ),),
+                verdict=scan.verdict,
+            )
+
+        rc = proc.returncode if proc.returncode is not None else -1
+        result = RunResult(
+            argv=argv_t,
+            rc=rc,
+            stdout=bytes(stdout_buf),
+            stderr=bytes(stderr_buf),
+            stdout_truncated=stdout_trunc["flag"],
+            stderr_truncated=stderr_trunc["flag"],
+            elapsed_sec=elapsed,
+            killed=killed,
+            executable=target,
+            contained=contained,
+            scan=scan,
+        )
 
         # The cap-kill flag takes precedence: it names a definite
         # policy refusal rather than a time budget.
@@ -228,29 +366,34 @@ class SafeRunner:
                 + "stdout_truncated="
                 + str(stdout_trunc["flag"])
                 + " stderr_truncated="
-                + str(stderr_trunc["flag"])
+                + str(stderr_trunc["flag"]),
+                result=result,
             )
 
         if timed_out:
             raise RunTimedOut(
                 "subprocess exceeded timeout_sec="
                 + str(self.timeout_sec)
-                + " and was killed"
+                + " and was killed",
+                result=result,
             )
 
-        rc = proc.returncode if proc.returncode is not None else -1
-        return RunResult(
-            argv=argv_t,
-            rc=rc,
-            stdout=bytes(stdout_buf),
-            stderr=bytes(stderr_buf),
-            stdout_truncated=stdout_trunc["flag"],
-            stderr_truncated=stderr_trunc["flag"],
-            elapsed_sec=elapsed,
-            killed=killed,
-        )
+        return result
 
     # ---- internals ----
+
+    def _check(
+        self, argv: Any, env: Dict[str, str],
+    ) -> Tuple[ScanResult, Optional[str]]:
+        return check_and_resolve(
+            argv=argv,
+            allowed_commands=self.allowed_commands,
+            workdir=self.workdir,
+            timeout_sec=self.timeout_sec,
+            max_output_bytes=self.max_output_bytes,
+            env_passthrough=self.env_passthrough,
+            search_path=child_search_path(env),
+        )
 
     def _compose_env(self) -> Dict[str, str]:
         if self.env_passthrough:
@@ -259,5 +402,14 @@ class SafeRunner:
                 env.update(self._explicit_env)
             return env
         if self._explicit_env is not None:
-            return dict(self._explicit_env)
+            env = dict(self._explicit_env)
+            if os.name == "nt" and not any(
+                isinstance(k, str) and k.upper() == "SYSTEMROOT"
+                for k in env
+            ):
+                # Many Windows programs do not start without it.
+                env["SystemRoot"] = os.environ.get(
+                    "SystemRoot", r"C:\Windows",
+                )
+            return env
         return _default_env()

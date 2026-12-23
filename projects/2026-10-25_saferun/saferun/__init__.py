@@ -13,11 +13,12 @@ Public surface:
 - ``RunRefused``                  shape-check refusal (fail-closed)
 - ``RunTimedOut``                 timeout kill
 - ``RunOverLimit``                output-cap kill (opt-in)
+- ``RunSpawnFailed``              the program could not be started
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .rules import ALL_RULES
 from .runner import SafeRunner
@@ -27,6 +28,7 @@ from .types import (
     RunOverLimit,
     RunRefused,
     RunResult,
+    RunSpawnFailed,
     RunTimedOut,
     SafeRunError,
     ScanResult,
@@ -47,5 +49,6 @@ __all__ = [
     "RunRefused",
     "RunTimedOut",
     "RunOverLimit",
+    "RunSpawnFailed",
     "SafeRunError",
 ]

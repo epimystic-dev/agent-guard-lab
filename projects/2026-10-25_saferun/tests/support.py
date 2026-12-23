@@ -13,6 +13,8 @@ import os
 import sys
 import tempfile
 
+import saferun
+
 _PROJECT_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..")
 )
@@ -39,6 +41,24 @@ def python_basename() -> str:
 def new_workdir() -> str:
     d = tempfile.mkdtemp(prefix="saferun_wd_")
     return d
+
+
+def run_into_timeout(run, marker: bytes):
+    """Call ``run(timeout_sec)`` until it times out after the program
+    has printed ``marker``; return the RunTimedOut and the timeout.
+
+    A loaded machine may need seconds to start an interpreter. Trying a
+    short timeout first keeps the test fast elsewhere.
+    """
+    for timeout_sec in (2, 8, 30):
+        try:
+            run(timeout_sec)
+        except saferun.RunTimedOut as e:
+            if marker in e.result.stdout:
+                return e, timeout_sec
+        else:
+            raise AssertionError("the run did not time out")
+    raise AssertionError("the program did not start within 30 s")
 
 
 def shell_metachar_argv() -> list:
