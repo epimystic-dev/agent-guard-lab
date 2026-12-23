@@ -1,0 +1,13 @@
+{
+  "name": "doneproof",
+  "slug": "2026-12-23_doneproof",
+  "kind": "library",
+  "one_liner": "A guard for the word done: an agent or a script writes down what should be different outside before it acts, a separate reader looks again afterwards, and done is refused until a fresh reading confirms it.",
+  "problem": "Agents and scripts report success from their own output. A tool returns OK, a build ends with exit code 0, a report says the config was updated, and nothing changed where it matters. A study of 435 work reports by coding agents (arXiv 2611.25760) found at least one unfaithful claim in 37.24 percent of them, most often overstated success. Another (arXiv 2609.29095) shows that agents often repeat a write that is still on its way. doneproof is a standard-library guard for the parts that can be read back: it records the starting state and the expected difference before acting, reads the same place again through a separate reader, tells apart confirmed, kept, unchanged, different, lost and unread, refuses a repetition of the same try from the same state, and lets done() pass only on one last fresh reading of everything that was expected. It checks what was written down; it does not judge whether that was the right thing to want.",
+  "language": "python",
+  "test_cmd": "python -m unittest discover -s tests",
+  "build_cmd": "python -m pip install -e .",
+  "deps": [],
+  "license": "Apache-2.0",
+  "clean_room": "The steps were worked out from ideas in the DIYAN Sciences (CC BY-NC-ND 4.0), used with the author's permission and restated in original words; DERIVATION.md names layer and section for each and quotes a few short passages. No list, table or passage from the books is used as data, rule text or schema. JSON Pointer follows RFC 6901, strict JSON follows RFC 8259, the lost-update check and the caution about repeating follow RFC 9110. arXiv 2611.25760, 2609.29095 and 2608.02645 were read as public pages; no code from them or from any similar tool was read, vendored or mirrored. Independent implementation, not affiliated with or endorsed by the authors of those papers or standards."
+}

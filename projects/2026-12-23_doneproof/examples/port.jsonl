@@ -1,0 +1,8 @@
+{"at":"2026-12-23T10:00:00Z","base":"/work/shop","event":"open","format":1,"n":1,"repeats":1,"task":"set the port"}
+{"at":"2026-12-23T10:00:07Z","event":"expect","first":{"value":80},"kind":"becomes","n":2,"name":"port","reader":{"path":"config.json","pointer":"/server/port","type":"json_value"},"want":{"value":8080}}
+{"at":"2026-12-23T10:00:14Z","because":null,"event":"attempt","n":3,"number":1,"readings":{"port":{"value":80}},"repeat_is_safe":false,"what":"deploy(8080)"}
+{"at":"2026-12-23T10:00:21Z","ended":"returned","event":"after","n":4,"number":1,"outcomes":{"port":"unchanged"},"readings":{"port":{"value":80}},"said":"OK: port set to 8080"}
+{"at":"2026-12-23T10:00:28Z","event":"not-done","n":5,"outcomes":{"port":"unchanged"},"readings":{"port":{"value":80}}}
+{"at":"2026-12-23T10:00:35Z","because":"deploy() writes another file","event":"attempt","n":6,"number":2,"readings":{"port":{"value":80}},"repeat_is_safe":false,"what":"write config.json"}
+{"at":"2026-12-23T10:00:42Z","ended":"returned","event":"after","n":7,"number":2,"outcomes":{"port":"confirmed"},"readings":{"port":{"value":8080}},"said":"OK"}
+{"at":"2026-12-23T10:00:49Z","event":"done","n":8,"outcomes":{"port":"confirmed"},"readings":{"port":{"value":8080}}}
