@@ -7,8 +7,9 @@
 - ``quarantine --help``            exits 0.
 - ``quarantine --version``         exits 0.
 
-Exit codes: 0 clean (no hits), 1 for MEDIUM/LOW hits only, 2 for any
-HIGH hit or unreadable input, 2 for an unknown flag.
+Exit codes of scan: 0 clean (no hits), 1 for MEDIUM/LOW hits only, 2
+for any HIGH hit. wrap exits 0 whatever the rules found. Both exit 2
+for unreadable input, for an unknown flag and for an internal error.
 """
 
 from __future__ import annotations
@@ -32,6 +33,12 @@ def _render_char(ch: str) -> str:
         else:
             out.append("<U+{:04X}>".format(o))
     return "".join(out)
+
+
+def _cannot_read(path: str, error: OSError) -> str:
+    # Both can contain a line break, and the message is one line.
+    return "quarantine: cannot read {}: {}\n".format(
+        _render_char(path), _render_char(str(error)))
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -73,6 +80,30 @@ def main(
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
 ) -> int:
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(argv, stdout, stderr)
+    except Exception as exc:
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
+        err = stderr if stderr is not None else sys.stderr
+        try:
+            err.write("quarantine: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
+        return 2
+
+
+def _main(
+    argv: Optional[List[str]] = None,
+    stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
+) -> int:
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
 
@@ -105,7 +136,7 @@ def main(
         try:
             text = _read_file(ns.path)
         except OSError as e:
-            err.write("quarantine: cannot read " + ns.path + ": " + str(e) + "\n")
+            err.write(_cannot_read(ns.path, e))
             return 2
         result = _verify(text)
         if ns.json:
@@ -120,7 +151,7 @@ def main(
                         "where": f.where,
                     } for f in result.findings
                 ],
-            }, ensure_ascii=False, sort_keys=True) + "\n")
+            }, ensure_ascii=True, sort_keys=True) + "\n")
         else:
             out.write("verdict: " + result.verdict.value + "\n")
             for f in result.findings:
@@ -144,10 +175,14 @@ def main(
         try:
             text = _read_file(ns.path)
         except OSError as e:
-            err.write("quarantine: cannot read " + ns.path + ": " + str(e) + "\n")
+            err.write(_cannot_read(ns.path, e))
             return 2
         prov = Provenance(ns.provenance)
         q = _wrap(text, provenance=prov, source=ns.source)
+        # A redirected stream may have a code page that cannot hold the
+        # text. The input was read as UTF-8, and it is written as UTF-8.
+        if hasattr(out, "reconfigure"):
+            out.reconfigure(encoding="utf-8")
         out.write(q.render_for_prompt() + "\n")
         return 0
 

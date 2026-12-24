@@ -62,6 +62,18 @@ class CliScan(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("quarantine", err)
 
+    def test_message_is_one_line_whatever_the_path(self):
+        # The file system refuses some of these names, which is an
+        # OSError as well.
+        name = os.path.join("no_such_dir", "a\nb" + chr(0x2028) + "c")
+        for command in ("scan", "wrap"):
+            with self.subTest(command=command):
+                rc, out, err = _run(command, name)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn("a<U+000A>b<U+2028>c", err)
+                self.assertEqual(len(err.splitlines()), 1, ascii(err))
+                self.assertTrue(err.endswith("\n") and err.isascii())
+
     def test_scan_report_renders_non_ascii_as_escape(self):
         # Scan a file with a zero-width-space; QN-003 fires. The text
         # report must render the char as <U+XXXX>, never raw.
@@ -75,8 +87,49 @@ class CliScan(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertNotIn(chr(0x200B), out)
 
+    def test_scan_low_only_one(self):
+        p = self._write("icon " + support.pua())
+        rc, out, _ = _run("scan", p)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("needs-attention", out)
+        self.assertIn("[LOW] QN-005", out)
+
+    def test_scan_layout_is_clean(self):
+        p = self._write(
+            "Heading\n" + "=" * 40 + "\n" + " " * 100 + "indented\n")
+        rc, out, _ = _run("scan", p)
+        self.assertEqual(rc, 0, out)
+
+    def test_scan_file_with_byte_order_mark_is_clean(self):
+        p = self._write(chr(0xFEFF) + "name,qty\n")
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(3), b"\xef\xbb\xbf")
+        rc, out, _ = _run("scan", p)
+        self.assertEqual(rc, 0, out)
+
+    def test_scan_json_is_ascii(self):
+        p = self._write("ordinary", name="caf" + chr(0xE9) + ".txt")
+        rc, out, _ = _run("scan", "--json", p)
+        self.assertEqual(rc, 0)
+        self.assertTrue(all(ord(c) < 128 for c in out), ascii(out))
+        self.assertEqual(json.loads(out)["path"], p)
+
 
 class CliWrap(unittest.TestCase):
+    def test_wrap_writes_utf8_whatever_the_code_page(self):
+        # A redirected stream with a legacy code page, as on Windows.
+        import tempfile
+        d = tempfile.mkdtemp(prefix="qwrap_")
+        p = os.path.join(d, "emoji.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("hi " + chr(0x1F600))
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="cp1252")
+        rc = main(["wrap", p], stdout=out, stderr=io.StringIO())
+        out.flush()
+        self.assertEqual(rc, 0)
+        self.assertIn("hi " + chr(0x1F600), raw.getvalue().decode("utf-8"))
+
     def test_wrap_emits_boundary(self):
         import tempfile
         d = tempfile.mkdtemp(prefix="qwrap_")

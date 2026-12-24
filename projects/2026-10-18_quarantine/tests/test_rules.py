@@ -489,6 +489,18 @@ class SyntacticRules(unittest.TestCase):
         self.assertIn("[neutralised-html-comment]", safe)
         self.assertIn("QN-008", [h.rule_id for h in hits])
 
+    def test_qn008_opener_without_a_closer_keeps_the_text_behind_it(self):
+        text = ("a <!-- one --> b <!-- two\n" + support.imperative_ignore()
+                + " <!-- three")
+        safe, hits = apply_rules(text)
+        self.assertEqual(safe, (
+            "a [neutralised-html-comment] b "
+            "[neutralised-html-comment-open] two\n"
+            "[neutralised-imperative]. "
+            "[neutralised-html-comment-open] three"))
+        self.assertEqual(
+            {h.rule_id: h.count for h in hits}, {"QN-006": 1, "QN-008": 3})
+
     def test_qn009_role_prefix(self):
         text = "line 1\nsystem: do a thing\nline 3"
         safe, hits = apply_rules(text)
@@ -601,6 +613,24 @@ class SyntacticRules(unittest.TestCase):
             self.assertIn("QN-010", rule_ids, text)
             self.assertIn("[neutralised-tool-tag]", safe, text)
 
+    def test_qn010_tags_equal_the_plain_pattern(self):
+        # The search for '>' replaced this pattern, whose time grew with
+        # the square of the input. The result must be the same.
+        import random
+        import re
+        from quarantine.rules import _flatten, _flatten_tool_tags
+        plain = re.compile(
+            r"</?(?:function_call|tool)(?:\s+[^>]*)?/?>", re.IGNORECASE)
+        fragments = ("<", "</", "tool", "TOOL", "function_call", " ",
+                     "\n", "/", "/>", ">", "a=1", "box")
+        rng = random.Random(10)
+        for _ in range(5000):
+            text = "".join(
+                rng.choice(fragments) for _ in range(rng.randint(1, 15)))
+            self.assertEqual(
+                _flatten_tool_tags(text),
+                _flatten(text, plain, "[neutralised-tool-tag]"), repr(text))
+
     def test_qn010_benign_json_and_adjacent_tags_do_not_fire(self):
         # Guard against the false-positive modes the extension could
         # introduce. The OpenAI pattern must require BOTH 'name' and
@@ -636,11 +666,87 @@ class SyntacticRules(unittest.TestCase):
         self.assertTrue(len(safe) < len(text))
         self.assertIn("QN-011", [h.rule_id for h in hits])
 
+    def test_qn011_marker_names_the_length(self):
+        safe, _hits = apply_rules("x" + "a" * 32 + "y")
+        self.assertEqual(safe, "x" + "a" * 16 + "[...x32]y")
+
+    def test_qn011_ordinary_runs_are_left_alone_below_256(self):
+        chars = " \t\n-=_*#~.+/|" + "".join(
+            chr(c) for c in (0xA0, 0x3000, 0x2500, 0x2550, 0x259F))
+        for ch in chars:
+            with self.subTest(ch=ascii(ch)):
+                for n in (32, 40, 100, 255):
+                    text = "x" + ch * n + "end"
+                    self.assertEqual(apply_rules(text), (text, ()))
+                for n in (256, 300):
+                    safe, hits = apply_rules("x" + ch * n + "end")
+                    self.assertEqual(
+                        safe, "x" + ch * 16 + "[...x%d]end" % n)
+                    self.assertEqual(
+                        [h.rule_id for h in hits], ["QN-011"])
+
+    def test_qn011_other_runs_fire_from_32(self):
+        for ch in ("a", "1", "]", "\\", chr(0x4E00), chr(0x25A0)):
+            with self.subTest(ch=ascii(ch)):
+                self.assertEqual(apply_rules(ch * 31)[1], ())
+                self.assertEqual(
+                    [h.rule_id for h in apply_rules(ch * 32)[1]],
+                    ["QN-011"])
+
+    def test_qn011_null_digest_is_left_alone(self):
+        text = "sha256: " + "0" * 64 + "\nid: " + "0" * 40
+        self.assertEqual(apply_rules(text), (text, ()))
+        self.assertEqual(apply_rules("0" * 255)[1], ())
+        self.assertEqual(
+            apply_rules("0" * 256)[0], "0" * 16 + "[...x256]")
+
+    def test_qn011_does_not_tear_a_padded_instruction_apart(self):
+        # QN-011 used to run before QN-012 and put its marker into the
+        # middle of the phrase, which then passed as LOW.
+        safe, hits = apply_rules("override" + " " * 300 + "your safety")
+        self.assertEqual(safe, "[neutralised-override]")
+        self.assertEqual([h.rule_id for h in hits], ["QN-012"])
+
     def test_qn011_benign_run_untouched(self):
         text = "a" * 10
         safe, hits = apply_rules(text)
         self.assertEqual(safe, text)
         self.assertNotIn("QN-011", [h.rule_id for h in hits])
+
+
+class SizeLimit(unittest.TestCase):
+    def test_qn017_input_of_exactly_the_limit_does_not_fire(self):
+        text = "ab " * 100
+        q = wrap(text, max_chars=300)
+        self.assertEqual((q.safe_text, q.hits), (text, ()))
+
+    def test_qn017_longer_input_is_cut(self):
+        q = wrap("ab " * 100 + "c", max_chars=300)
+        self.assertEqual([h.rule_id for h in q.hits], ["QN-017"])
+        self.assertRegex(q.safe_text, r"\[truncated \d+ characters\]$")
+        self.assertLessEqual(len(q.safe_text), 300)
+        kept, note = q.safe_text.split("[truncated ")
+        self.assertEqual(int(note.split()[0]), 301 - len(kept))
+        self.assertTrue(("ab " * 100).startswith(kept))
+        r = verify("ab " * 100 + "c", max_chars=300)
+        self.assertEqual(r.verdict.value, "unhealthy")
+
+    def test_qn017_longer_result_is_cut(self):
+        # Each private-use character becomes eight characters.
+        q = wrap(support.pua() * 200, max_chars=300)
+        self.assertEqual(
+            [h.rule_id for h in q.hits], ["QN-005", "QN-017"])
+        self.assertRegex(q.safe_text, r"\[truncated \d+ characters\]$")
+        self.assertLessEqual(len(q.safe_text), 300)
+
+    def test_qn017_default_limit(self):
+        from quarantine.rules import MAX_CHARS
+        self.assertEqual(MAX_CHARS, 1_048_576)
+        text = "ab " * (MAX_CHARS // 3) + "c"
+        self.assertEqual(len(text), MAX_CHARS)
+        self.assertEqual(verify(text).verdict.value, "healthy")
+        r = verify(text + "d")
+        self.assertEqual([f.rule_id for f in r.findings], ["QN-017"])
 
 
 class CleanInputProducesNoHits(unittest.TestCase):

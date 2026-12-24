@@ -22,6 +22,8 @@ def main() -> int:
     )
     print("hits:", [(h.rule_id, h.count) for h in q.hits])
     print()
+    print(q.preamble())
+    print()
     print(q.render_for_prompt())
     return 0
 

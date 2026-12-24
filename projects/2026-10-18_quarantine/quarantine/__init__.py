@@ -11,13 +11,13 @@ Public surface:
 - ``Finding`` / ``ScanResult``    verify-side types
 - ``Quarantined``                 return type of wrap()
 - ``Rule``, ``ALL_RULES``         rule registry
-- ``wrap(text, provenance, source)``   wrap and neutralise
-- ``verify(text)``                non-destructive scan
+- ``wrap(text, provenance, source, max_chars)``   wrap and neutralise
+- ``verify(text, max_chars)``     non-destructive scan
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .rules import ALL_RULES
 from .types import (
