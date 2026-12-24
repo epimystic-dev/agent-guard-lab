@@ -16,11 +16,12 @@ sentence that does so and names the real markers.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from typing import Tuple
 from urllib.parse import quote, unquote
 
-from .rules import ALL_RULES, MAX_CHARS, clean
+from .rules import _ROLE_WORD, ALL_RULES, MAX_CHARS, clean
 from .types import (
     Finding,
     Hit,
@@ -40,6 +41,10 @@ _SOURCE_KEEP = "".join(
 )
 _SOURCE_MAX = 2_048
 
+# An ordinary id such as 'user:42' or 'system:cron': a role word, a colon
+# and more, without any white space.
+_SOURCE_ID_RE = re.compile(_ROLE_WORD + r":\S+", re.IGNORECASE)
+
 
 def _marker(prefix: str) -> str:
     # 24-hex = 96 bits of unguessable boundary.
@@ -53,11 +58,20 @@ def _clean_source(source: str) -> Tuple[str, Tuple[Hit, ...]]:
     '%20' as easily as a space. A source in which one fires is replaced
     by a digest as a whole: a link with a hole in it is of no use. A
     long run (QN-011) is common in links and harmless.
+
+    In an id such as 'user:42' the role word is no role prefix. The rules
+    see such a source as it stands in the open tag, behind a quote, and
+    not at the start of a line. White space, or nothing behind the colon,
+    makes it a role prefix again: it could speak to the model, or
+    introduce the text that follows the tag.
     """
     raw = source.encode("utf-8", "surrogatepass")
+    decoded = unquote(source, errors="replace")
+    if _SOURCE_ID_RE.fullmatch(decoded):
+        decoded = "\"" + decoded
     hits = tuple(
         Hit(rule_id=h.rule_id, count=h.count, detail="source")
-        for h in clean(unquote(source, errors="replace")).hits
+        for h in clean(decoded).hits
         if h.rule_id != "QN-011"
     )
     if hits:

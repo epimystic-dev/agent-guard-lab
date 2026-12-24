@@ -40,6 +40,16 @@ class HostileInputIsBounded(unittest.TestCase):
     def test_function_call_openers(self):
         self._check(self._repeated("<function_call "))
 
+    def test_tool_calls_with_the_arguments_first(self):
+        opener = '{"arguments":'
+        for unit in (
+            opener, opener + "{", opener + "{}", opener + '{"',
+            '"' + opener + "{", '"' + opener + '{\\""', "{ ",
+        ):
+            with self.subTest(unit=unit):
+                self._check(opener + "{" + self._repeated(unit))
+                self._check(opener + '{"' + self._repeated(unit))
+
     def test_instruction_tags(self):
         self._check(self._repeated("[INST]"), "QN-009")
 

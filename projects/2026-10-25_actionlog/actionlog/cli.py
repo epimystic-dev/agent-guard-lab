@@ -119,9 +119,18 @@ def main(
     try:
         return _main(argv, stdout, stderr)
     except Exception as exc:
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
         err = stderr if stderr is not None else sys.stderr
-        text = ascii(str(exc))[1:-1]
-        err.write("actionlog: internal error: %s: %s\n" % (type(exc).__name__, text))
+        try:
+            err.write("actionlog: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
         return 2
 
 

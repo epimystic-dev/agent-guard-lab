@@ -61,7 +61,7 @@ except saferun.RunRefused as e:
         print(f.rule_id, f.severity.value, f.message)
 ```
 
-Every other failure is a `SafeRunError` too: `RunTimedOut` and `RunOverLimit` carry the output captured so far in `.result`, and `RunSpawnFailed` (with `.argv0` and `.errno`) means that the program could not be started. A completed run reports the MEDIUM and INFO findings in `result.scan`, the absolute path of the started file in `result.executable`, and in `result.contained` whether child processes were contained and none is left.
+Every other failure is a `SafeRunError` too: `RunTimedOut` and `RunOverLimit` carry the output captured so far in `.result`, and `RunSpawnFailed` (with `.argv0` and `.errno`) means that the program was not started. If saferun itself fails to read the output of the program, `run()` raises a plain `SafeRunError`. A completed run reports the MEDIUM and INFO findings in `result.scan`, the absolute path of the started file in `result.executable`, and in `result.contained` whether child processes were contained and none is left.
 
 ## Which file runs
 
@@ -90,9 +90,9 @@ Exit codes:
 - `0` -- clean (verify: healthy; run: subprocess returned 0)
 - subprocess's own rc on `run`, if the subprocess exited and output / time limits were not tripped
 - `1` -- `verify` found MEDIUM-only findings
-- `2` -- `verify` found a HIGH finding, or `run` was refused, timed out, was stopped by `--kill-on-output-cap` or could not start the program. Also: an unknown flag, or a crash of saferun itself (one line, `saferun: internal error: ...`, on standard error)
+- `2` -- `verify` found a HIGH finding, or `run` was refused, timed out, was stopped by `--kill-on-output-cap` or could not start the program. Also: an unknown flag, or a crash of saferun itself (one line, `saferun: internal error: ...`, on standard error). Since 0.2.1 the exit code of a crash is 2 even if standard error cannot be written, and it is also 2 if saferun fails to read the output of the program, whatever the program's own exit code, or if it could not learn the exit code of the program because `SIGCHLD` is ignored (POSIX; the program is then not started)
 
-With `--json`, a `run` that ends with one of these failures prints one object in which `refused`, `timed_out`, `over_limit` or `spawn_failed` is `true`, with a `message`, and for a refusal the `scan`.
+With `--json`, a `run` that ends with one of these failures prints one object in which `refused`, `timed_out`, `over_limit`, `spawn_failed` or `read_failed` (saferun could not read the output of the program) is `true`, with a `message`, and for a refusal the `scan`. An unknown flag and a crash of saferun itself are reported on standard error only, without an object.
 
 `-h`, `--help` and `--version` in front of the subcommand belong to saferun itself. `-h` and `--help` between `verify` or `run` and the checked command print the help of the subcommand and exit with 0, without a check. In the checked command all three are ordinary arguments. Always put `--` in front of the checked command, so that its first word cannot be read as an option of saferun.
 
@@ -131,8 +131,9 @@ A guard that over-claims is worse than no guard, so these are explicit:
 - **Signature verification** on the binary at argv[0]. `allowed_commands=["python"]` matches any binary named `python` outside the working directory; if a caller cares about which binary, pin the absolute path and the allowlist entry is that absolute path.
 - **TOCTOU against the binary**. Between the check and the start, a race may swap the binary at argv[0]. saferun does not pin the inode. Pair with a filesystem-integrity check for high-trust runs.
 - **A child that leaves its process group**. On POSIX systems a program that calls `setsid()` is no longer in the group that saferun kills, and it outlives the run without a finding.
+- **Output that arrives too late**. After the command has ended, `run()` waits about 3 seconds at most for the rest of its output and then returns what it has read, without a finding that names the missing output. Output can be missing if a process that was not killed (after `setsid()`, or with `contain_tree=False`) still holds the pipe open, or if the machine is so busy that saferun could not read in that time.
 
-A clean saferun run means **the shape was within policy, the subprocess ran within caps, and the output is complete up to the truncation flag** -- never **the action was safe**.
+A clean saferun run means **the shape was within policy, the subprocess ran within caps, and the output is complete up to the truncation flag and the 3 seconds named above** -- never **the action was safe**.
 
 ## False-positive modes
 

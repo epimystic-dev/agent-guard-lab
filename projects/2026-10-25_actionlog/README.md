@@ -99,7 +99,7 @@ Exit codes:
 
 - `0` -- `verify`: clean. `show`: every line is a readable record. `recover`: nothing was wrong, or the log was repaired. `append`: written.
 - `1` -- `verify`: MEDIUM-only findings (`AL-005`, `AL-006`, `AL-007`, `AL-011` or `AL-013`); nothing worse was found. `show`: at least one line is damaged.
-- `2` -- `verify`: HIGH finding. `append`, `recover`: refused. All: unreadable input, unknown flag, or a crash of actionlog itself (one line, `actionlog: internal error: ...`, on standard error).
+- `2` -- `verify`: HIGH finding. `append`, `recover`: refused. All: unreadable input, unknown flag, or a crash of actionlog itself (one line, `actionlog: internal error: ...`, on standard error). Since 0.2.1 the exit code of a crash is 2 even if standard error cannot be written.
 
 `show` prints `line N: damaged` in place of a line that it cannot read, and skips empty lines. With `--json` the array holds the readable records, and the damaged line numbers go to standard error. `show` does not check the chain; that is what `verify` is for.
 

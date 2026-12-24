@@ -5,7 +5,8 @@ output cap, env policy) and provides two entry points:
 
 - ``verify(argv)``   returns a ScanResult, raises nothing
 - ``run(argv)``      returns a RunResult or raises RunRefused /
-                     RunTimedOut / RunOverLimit / RunSpawnFailed
+                     RunTimedOut / RunOverLimit / RunSpawnFailed, or
+                     SafeRunError if output was lost while reading it
 
 Design points worth stating up front:
 
@@ -61,6 +62,7 @@ from .types import (
     RunResult,
     RunSpawnFailed,
     RunTimedOut,
+    SafeRunError,
     ScanResult,
     Severity,
 )
@@ -108,6 +110,7 @@ class _ProcessTree:
     ) -> None:
         self._job: Any = None
         self.contained = False
+        self.killing = False
         if contain and os.name == "nt":
             try:
                 from ._winjob import Job
@@ -131,6 +134,7 @@ class _ProcessTree:
         """Kill the subprocess and everything it started; return True
         if nothing is left. Without containment only the direct child
         is killed, and the result is False."""
+        self.killing = True
         gone = False
         if self.contained:
             if self._job is not None:
@@ -152,6 +156,15 @@ class _ProcessTree:
     def close(self) -> None:
         if self._job is not None:
             self._job.close()
+
+
+def _exit_code_is_lost() -> bool:
+    """True if SIGCHLD is ignored, which a process inherits from its
+    parent. POSIX systems then drop the exit code of a child, and the
+    subprocess module reports 0 for it."""
+    sigchld = getattr(signal, "SIGCHLD", None)  # not on Windows
+    return (sigchld is not None
+            and signal.getsignal(sigchld) == signal.SIG_IGN)
 
 
 def _join(threads: Sequence[threading.Thread], seconds: float) -> None:
@@ -223,6 +236,14 @@ class SafeRunner:
                 argv0=arglist[0], errno=errno.ENOENT,
             )
 
+        if _exit_code_is_lost():
+            raise RunSpawnFailed(
+                "program '" + arglist[0] + "' was not started: SIGCHLD "
+                "is ignored in this process, so the exit code of the "
+                "program could not be read",
+                argv0=arglist[0],
+            )
+
         start = time.monotonic()
         try:
             tree = _ProcessTree(
@@ -251,6 +272,7 @@ class SafeRunner:
         stdout_trunc = {"flag": False}
         stderr_trunc = {"flag": False}
         cap_kill_flag = {"flag": False}
+        reader_errors: List[Exception] = []
 
         kill_on_cap = self.kill_on_output_cap
 
@@ -275,9 +297,11 @@ class SafeRunner:
                             tree.kill_tree()
                     else:
                         buf.extend(chunk)
-            except (OSError, ValueError):
-                # Pipe closed on process kill.
-                pass
+            except Exception as e:
+                # A pipe may break when the process is killed. Anything
+                # else means that output is lost; run() reports it.
+                if not (tree.killing and isinstance(e, (OSError, ValueError))):
+                    reader_errors.append(e)
             finally:
                 # Only here: on Windows, closing a pipe that a thread
                 # is still reading blocks until the last writer exits.
@@ -377,6 +401,12 @@ class SafeRunner:
                 + " and was killed",
                 result=result,
             )
+
+        if reader_errors:
+            e = reader_errors[0]
+            raise SafeRunError(
+                "the output of the subprocess could not be read: " + ascii(e)
+            ) from e
 
         return result
 

@@ -167,7 +167,8 @@ class RunOverLimit(SafeRunError):
 class RunSpawnFailed(SafeRunError):
     """The program could not be started; nothing was executed.
 
-    Raised when argv[0] names no file, and in place of the OSError,
+    Raised when argv[0] names no file, when SIGCHLD is ignored (the
+    exit code of the program would be lost), and in place of the OSError,
     ValueError (null byte in an argument) or TypeError (bad env) that
     starting the subprocess would raise. ``errno`` is None if there
     was no OS error.

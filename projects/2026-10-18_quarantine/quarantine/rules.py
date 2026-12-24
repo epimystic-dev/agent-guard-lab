@@ -417,6 +417,17 @@ _TOOL_OPENAI_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The same object with 'arguments' first and an object as its value. The
+# 'name' key counts only if it follows the end of that value, which a
+# pattern cannot find: see _flatten_arguments_first. A list as the value
+# is not a tool call but common in descriptions of commands.
+_ARGUMENTS_FIRST_RE = re.compile(
+    r'\{\s*"arguments"\s*:\s*(?=\{)', re.IGNORECASE)
+_THEN_NAME_RE = re.compile(r'\s*,\s*"name"\s*:', re.IGNORECASE)
+# A whole JSON string, or a single character that matters outside one.
+_JSON_TOKEN_RE = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*"|["\\{}]', re.DOTALL)
+
 # Pretend tool-call XML-style tags. 'function_call' and 'tool' are not
 # standard HTML elements; LLM harnesses that frame tool calls as XML
 # use these exact names. The lookahead admits attribute lists and
@@ -583,13 +594,63 @@ def _flatten_tool_tags(text: str) -> Tuple[str, int]:
     return "".join(out), count
 
 
+def _flatten_arguments_first(text: str) -> Tuple[str, int]:
+    """Flatten '{"arguments": {...}, "name":'. The value stays.
+
+    Each opener is read as JSON up to the brace that closes it. The
+    openers that are met on the way are settled in the same pass and not
+    read again. An opener inside a string is read on its own, but two
+    readings of one place always disagree about what is a string there: a
+    backslash outside a string, which could bring them into step, ends a
+    reading. So no place is read more than twice, and the time stays
+    linear.
+    """
+    found = []
+    settled = set()
+    for first in _ARGUMENTS_FIRST_RE.finditer(text):
+        if first.start() in settled:
+            continue
+        # For each open brace, the opener whose value it begins, if any.
+        stack: List[Optional["re.Match[str]"]] = []
+        value_of = None
+        pos = first.start()
+        while True:
+            token = _JSON_TOKEN_RE.search(text, pos)
+            if token is None:
+                break
+            pos = token.end()
+            if token.group() == "{":
+                stack.append(value_of)
+                value_of = _ARGUMENTS_FIRST_RE.match(text, token.start())
+                if value_of:
+                    settled.add(token.start())
+                    pos = value_of.end()
+            elif token.group() == "}":
+                opener = stack.pop()
+                if opener and _THEN_NAME_RE.match(text, pos):
+                    found.append(opener.span())
+                if not stack:
+                    break
+            elif len(token.group()) == 1:
+                break  # not JSON: a backslash, or a string without an end
+    out = []
+    pos = 0
+    for start, end in sorted(found):
+        out.append(text[pos:start])
+        out.append("{[neutralised-tool-block] ")
+        pos = end
+    out.append(text[pos:])
+    return "".join(out), len(found)
+
+
 def _rule_qn010(text: str) -> Tuple[str, int]:
     # The marker stands behind the brace: in front of it, the brace and
     # a second key would form the next tool block.
     s, c1 = _flatten(text, _TOOL_BLOCK_RE, "{[neutralised-tool-block]")
     s, c2 = _flatten(s, _TOOL_OPENAI_RE, "{[neutralised-tool-block]")
-    s, c3 = _flatten_tool_tags(s)
-    return s, c1 + c2 + c3
+    s, c3 = _flatten_arguments_first(s)
+    s, c4 = _flatten_tool_tags(s)
+    return s, c1 + c2 + c3 + c4
 
 
 def _rule_qn011(text: str) -> Tuple[str, int]:

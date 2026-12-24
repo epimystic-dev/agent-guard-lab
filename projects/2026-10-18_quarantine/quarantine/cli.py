@@ -10,6 +10,9 @@
 Exit codes of scan: 0 clean (no hits), 1 for MEDIUM/LOW hits only, 2
 for any HIGH hit. wrap exits 0 whatever the rules found. Both exit 2
 for unreadable input, for an unknown flag and for an internal error.
+
+Both cut a text that is longer than --max-chars. scan reports that as
+QN-017; wrap says so on stderr.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import sys
 from typing import List, Optional, TextIO
 
 from . import __version__
+from .rules import MAX_CHARS
 from .types import Provenance, Verdict
 from .wrap import verify as _verify, wrap as _wrap
 
@@ -39,6 +43,28 @@ def _cannot_read(path: str, error: OSError) -> str:
     # Both can contain a line break, and the message is one line.
     return "quarantine: cannot read {}: {}\n".format(
         _render_char(path), _render_char(str(error)))
+
+
+def _notice(err: Optional[TextIO], text: str) -> None:
+    """Write a line that is no failure if it cannot be written."""
+    try:
+        err.write(text)  # type: ignore[union-attr]
+        err.flush()  # type: ignore[union-attr]
+    except (AttributeError, OSError, ValueError):
+        # Python would flush sys.stderr again at exit and end with 120.
+        if err is sys.stderr:
+            sys.stderr = None  # type: ignore[assignment]
+
+
+def _max_chars(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(
+            "must be a whole number of at least 1")
+    return number
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -66,6 +92,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="declared provenance of the input (default: unknown)")
     w.add_argument("--source", default="",
                    help="optional source identifier (URL, path, id)")
+
+    for command in (s, w):
+        command.add_argument(
+            "--max-chars", type=_max_chars, default=MAX_CHARS, metavar="N",
+            help="cut the text to at most N characters "
+                 "(default: %(default)s)")
 
     return p
 
@@ -138,7 +170,7 @@ def _main(
         except OSError as e:
             err.write(_cannot_read(ns.path, e))
             return 2
-        result = _verify(text)
+        result = _verify(text, max_chars=ns.max_chars)
         if ns.json:
             out.write(json.dumps({
                 "path": ns.path,
@@ -178,12 +210,17 @@ def _main(
             err.write(_cannot_read(ns.path, e))
             return 2
         prov = Provenance(ns.provenance)
-        q = _wrap(text, provenance=prov, source=ns.source)
+        q = _wrap(text, provenance=prov, source=ns.source,
+                  max_chars=ns.max_chars)
         # A redirected stream may have a code page that cannot hold the
         # text. The input was read as UTF-8, and it is written as UTF-8.
         if hasattr(out, "reconfigure"):
             out.reconfigure(encoding="utf-8")
         out.write(q.render_for_prompt() + "\n")
+        if any(h.rule_id == "QN-017" and not h.detail for h in q.hits):
+            _notice(err, "quarantine: text cut to at most {} characters "
+                    "(QN-017); --max-chars sets the limit\n".format(
+                        ns.max_chars))
         return 0
 
     err.write("quarantine: unknown command " + str(ns.command) + "\n")

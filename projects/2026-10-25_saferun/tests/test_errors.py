@@ -7,12 +7,13 @@ import functools
 import io
 import json
 import os
+import signal
 import unittest
 from unittest import mock
 
 from tests import support
 
-from saferun import RunSpawnFailed, SafeRunError, SafeRunner
+from saferun import RunSpawnFailed, SafeRunError, SafeRunner, runner
 from saferun.cli import main
 
 
@@ -47,6 +48,75 @@ class SpawnFailureTests(unittest.TestCase):
             SafeRunner(
                 [PY], support.new_workdir(), env={"PATH": None},
             ).run([PY, "-c", "pass"])
+
+
+class LostExitCodeTests(unittest.TestCase):
+    """If SIGCHLD is ignored, subprocess reports 0 for every program."""
+
+    def _check(self):
+        rc, out, err = _main(
+            "run", "--allowed", PY, "--workdir", support.new_workdir(),
+            "--timeout", "60", "--", PY, "-c", "raise SystemExit(3)")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("saferun: spawn failed", err)
+        self.assertIn("SIGCHLD is ignored", err)
+
+    def test_the_program_is_not_started(self):
+        # Windows has no SIGCHLD, so the answer is imitated.
+        with mock.patch.object(signal, "SIGCHLD", 17, create=True), \
+                mock.patch.object(signal, "getsignal",
+                                  return_value=signal.SIG_IGN), \
+                mock.patch.object(runner, "_ProcessTree",
+                                  side_effect=OSError("started")) as tree:
+            self._check()
+        tree.assert_not_called()
+
+    @unittest.skipUnless(hasattr(signal, "SIGCHLD"), "needs SIGCHLD")
+    def test_with_the_real_signal(self):
+        before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            self._check()
+        finally:
+            signal.signal(signal.SIGCHLD, before)
+
+
+class LostOutputTests(unittest.TestCase):
+    """The program ends with 0, but saferun fails to read its output."""
+
+    def _run_with(self, exc, call):
+        class Broken(bytearray):
+            def extend(self, chunk):
+                raise exc
+
+        with mock.patch.object(runner, "bytearray", Broken, create=True):
+            return call()
+
+    def test_the_run_is_a_failure(self):
+        wd = support.new_workdir()
+        for exc in (MemoryError("x"), OSError("x"), ValueError("x")):
+            with self.subTest(exc=type(exc).__name__):
+                with self.assertRaises(SafeRunError) as cx:
+                    self._run_with(exc, lambda: SafeRunner(
+                        [PY], wd, timeout_sec=60,
+                    ).run([PY, "-c", "print(1)"]))
+                self.assertIs(cx.exception.__cause__, exc)
+
+    def test_the_command_line_exits_with_2(self):
+        wd = support.new_workdir()
+        message = ("the output of the subprocess could not be read: "
+                   "MemoryError('x')")
+        for code in ("print(1)", "print(1); raise SystemExit(3)"):
+            for flags, expected_out, expected_err in (
+                ([], "", "saferun: read failed: " + message + "\n"),
+                (["--json"], json.dumps(
+                    {"message": message, "read_failed": True}) + "\n", ""),
+            ):
+                with self.subTest(code=code, flags=flags):
+                    self.assertEqual(
+                        self._run_with(MemoryError("x"), lambda: _main(
+                            "run", "--allowed", PY, "--workdir", wd,
+                            "--timeout", "60", *flags, "--", PY, "-c", code)),
+                        (2, expected_out, expected_err))
 
 
 class CommandLineTests(unittest.TestCase):

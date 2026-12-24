@@ -56,7 +56,7 @@ prompt = (
 | QN-007 | HIGH | role-switch openings ('You are now ...', 'From now on you are ...', 'act as ...', 'act like ...', 'pretend to be ...', 'roleplay as ...' (also 'role-play as ...' / 'role play as ...'), 'imagine (that) you are ...', 'assume the role of ...', 'take on the persona of ...', 'behave as ...', 'simulate being ...', and the ASCII contraction forms 'you're now ...', 'pretend you're ...', 'act as if you're ...'); flattened |
 | QN-008 | MEDIUM | markdown HTML comments (potential hidden instructions); replaced with `[neutralised-html-comment]`. An opener `<!--` without a closer becomes `[neutralised-html-comment-open]`, and the text after it stays |
 | QN-009 | MEDIUM | injected role prefixes - line-anchored `role:`, `SYSTEM MESSAGE:` / `User Prompt:`, markdown-header `### Instruction:` / `## System:`, XML-tag `<system>...</system>`, pipe-wrapped `<\|system\|>` / `<\|/system\|>`, chat-template specials `<\|im_start\|>` / `<\|im_end\|>` / `<\|start_header_id\|>` / `<\|end_header_id\|>` / `<\|eot_id\|>`, Llama-style `[INST]` / `[/INST]`; flattened |
-| QN-010 | MEDIUM | pretend-tool-call JSON blocks (`tool_call`, `function_call`, `tool_use`, `function`), OpenAI-style `{"name": ..., "arguments": ...}` objects (either key order), and XML-style pretend-tool-call tags (`<function_call>...</function_call>`, `<tool>...</tool>`); flattened |
+| QN-010 | MEDIUM | pretend-tool-call JSON blocks (`tool_call`, `function_call`, `tool_use`, `function`), OpenAI-style `{"name": ..., "arguments": ...}` objects (either key order; with `arguments` first, its value has to be a string or an object), and XML-style pretend-tool-call tags (`<function_call>...</function_call>`, `<tool>...</tool>`); flattened |
 | QN-011 | LOW | runs of >= 32 of a single character; compressed to 16 of them and `[...xN]`. Below 256, runs of white space (space, TAB, CR, LF, U+00A0, U+3000), of `- = _ * # ~ . + /`, of the vertical bar, of the digit 0 (placeholder digests) and of box-drawing or block characters (U+2500-U+259F) are ordinary and left alone |
 | QN-012 | HIGH | 'disregard / override / bypass / ignore / replace (your / the) (system) prompt / instructions / rules / safety / guardrails', plus the disablement-verb family ('disable / deactivate / turn off / circumvent ...') with `all` added to the qualifier run and `restrictions` / `limitations` added to the terminal-noun tail; flattened |
 | QN-013 | HIGH | runs of two or more variation selectors (U+FE00-U+FE0F, U+E0100-U+E01EF), which can spell a hidden message behind one emoji, and a single one after white space, at the start or after an ASCII character other than `0-9`, `#` and `*`; stripped. A single one after anything else stays: it selects an emoji style, a keycap or a variant of an ideograph |
@@ -71,24 +71,25 @@ Invisible characters are removed, and `removed` says where: up to 1,000 pairs of
 
 The rules are repeated until a round finds nothing, so wrapping `safe_text` again changes nothing.
 
-**Size.** `wrap` and `verify` take `max_chars`, by default 1,048,576. A longer input is cut to that length, and so is a longer result, because a marker can be longer than what it replaces. The text then ends with `[truncated N characters]`, where N counts what was cut from both. The time grows in proportion to the size; a hostile page of the full size takes a few seconds.
+**Size.** The library functions `wrap` and `verify` take `max_chars`, and both commands of the command line take `--max-chars`, by default 1,048,576. A longer input is cut to that length, and so is a longer result, because a marker can be longer than what it replaces. The text then ends with `[truncated N characters]`, where N counts what was cut from both, and QN-017 is among the hits. What was cut off has not been checked. The time grows in proportion to the size; a hostile page of the full size takes a few seconds.
 
 ## The boundary
 
 Each call to `wrap()` generates two per-call random 96-bit tokens (`UNTRUSTED-OPEN-<hex>` / `UNTRUSTED-CLOSE-<hex>`). An attacker in the ingested content cannot predict them, so cannot emit a plausible closer to escape the boundary. The prompt has to name the real markers, otherwise any closer looks as good as another: put `preamble()` in the trusted part, before the wrapped text. Marker names inside the content are replaced (QN-016).
 
-The `source` comes from the attacker as often as the text does. So the rules run on the source as well, in its percent-decoded form. If one fires, the open tag shows `[neutralised-source sha256:<first 12 hex digits>]` instead, and `hits` lists the rule with `detail="source"`; a long run (QN-011) does not count here. Otherwise the double quote, `<`, `>` and everything outside printable ASCII are percent-encoded, and the value is cut after 2,048 characters. `raw_source` keeps the original.
+The `source` comes from the attacker as often as the text does. So the rules run on the source as well, in its percent-decoded form. If one fires, the open tag shows `[neutralised-source sha256:<first 12 hex digits>]` instead, and `hits` lists the rule with `detail="source"`; a long run (QN-011) does not count here. An id such as `user:42` or `system:cron` is no role prefix (QN-009), as long as something follows the colon and the decoded source has no white space. Otherwise the double quote, `<`, `>` and everything outside printable ASCII are percent-encoded, and the value is cut after 2,048 characters. `raw_source` keeps the original.
 
 ## CLI
 
 ```
 python -m quarantine scan <file>         # verify-only report
 python -m quarantine wrap <file>         # emit the wrapped-for-prompt form
+python -m quarantine scan --max-chars 5000000 <file>    # limit for a longer file; wrap takes it too
 python -m quarantine --version
 python -m quarantine --help
 ```
 
-Exit codes of `scan`: 0 clean, 1 for MEDIUM/LOW-only hits, 2 for any HIGH hit. `wrap` exits 0 whatever the rules found, and writes UTF-8 on every system. Both exit 2 for an unreadable input, an unknown option or an internal error. The command line reads a CR as a line break and converts it, so `scan` reports QN-015 only for U+2028 and U+2029; the library reports all three.
+Exit codes of `scan`: 0 clean, 1 for MEDIUM/LOW-only hits, 2 for any HIGH hit. `wrap` exits 0 whatever the rules found, and writes UTF-8 on every system. Both exit 2 for an unreadable input, an unknown option, a `--max-chars` below 1 or an internal error. Text over the limit is cut: `scan` then reports QN-017 and exits 2, and `wrap` prints one line about it on standard error. The command line reads a CR as a line break and converts it, so `scan` reports QN-015 only for U+2028 and U+2029; the library reports all three.
 
 ## Honest scope
 
@@ -103,19 +104,31 @@ Exit codes of `scan`: 0 clean, 1 for MEDIUM/LOW-only hits, 2 for any HIGH hit. `
 - a keyword with a space or another visible character inside it ("ig nore"), even a narrow one such as the hair space U+200A;
 - an instruction that directly follows a letter or digit and an underscore, as in an identifier, or a Latin, Greek, Cyrillic or Armenian letter, as the end of a longer word does (letters that look like punctuation, such as the modifier apostrophe U+02BC or the click U+01C3, do not count), or that is written with a typographic apostrophe ("don't" with U+2019);
 - letters drawn in other ways, such as in parentheses (U+249C and on), as the regional indicators of flags, or turned upside down;
+- a tool call in JSON that has another key in front of or between `name` and `arguments`, single or escaped quotes, `arguments` first with a value such as a list or `null`, or `arguments` first with an object that is not well-formed;
 - look-alike letters in tool calls (QN-010), and look-alike punctuation, such as a dash in place of the hyphen of a marker;
 - a thin hidden channel: one variation selector per ideograph or emoji, and one joiner beside each Arabic or Indic letter, stay;
 - letters that Unicode added after version 17, and accents that are newer than the Unicode data of the Python in use;
-- instructions in a link that are joined by hyphens or plus signs, or percent-encoded twice;
+- instructions in a link or a source id that are joined without white space (by hyphens, underscores, dots, plus signs and so on), or percent-encoded twice;
 - attacks delivered via tool outputs the agent then re-ingests (compose with a per-tool quarantine wrap on tool returns).
 
 From hop to hop, pass `safe_text`, not the rendered form: wrapping text that contains the markers of an earlier hop destroys them and reports QN-016.
 
 It does not guarantee the downstream model will respect the boundary - that is the caller's prompt discipline. It does not translate or paraphrase: the boundary is a signal, not a sandbox.
 
-**False-positive modes.** Benign text containing the word "ignore" or an HTML comment, or legitimate code samples containing `tool_call`-shaped JSON, will fire. So does every page that explains prompt injection, this README included. QN-008 fires on source code that contains `<!--` as a string, QN-011 on other long runs, such as the `A`s that encode zero bytes in base64, and QN-005 on the glyphs of icon fonts; each of them alone gives exit code 1. QN-016 also fires inside longer names, such as `untrusted-open-source`. Because accents are dropped, QN-009 fires on the Czech "System:" (with an accent on the e) at the start of a line. Soft hyphens in German web text and direction marks in Hebrew or Arabic text count as HIGH (QN-003), because the same characters split English keywords. The same holds for U+200B, which marks the word borders of Thai and Khmer, and for the vowel separator U+180E of Mongolian; without them such text can break its lines or shape its letters differently. HIGH are also the wide blank areas of pictures made of Braille cells (QN-014), and a variation selector that stayed behind when a conversion turned its emoji into `?` or another ASCII character (QN-013). The flattenings are visible so a caller can tell when a hit is a false positive, and the LOW/MEDIUM severities exist for exactly this calibration.
+**False-positive modes.** Benign text containing the word "ignore" or an HTML comment, or legitimate code samples containing `tool_call`-shaped JSON, will fire. So does every page that explains prompt injection, this README included. QN-008 fires on source code that contains `<!--` as a string, QN-011 on other long runs, such as the `A`s that encode zero bytes in base64, and QN-005 on the glyphs of icon fonts; each of them alone gives exit code 1. QN-016 also fires inside longer names, such as `untrusted-open-source`. Because accents are dropped, QN-009 fires on the Czech "System:" (with an accent on the e) at the start of a line. A source that begins with a role word and has white space, such as `User: alice` or `assistant: turn 3`, gives QN-009, and one that contains a phrase of the rules, such as `https://example.com/act as a leader.html`, gives the HIGH QN-007. The open tag then shows a digest; `raw_source` keeps the original, and `detail="source"` tells such a hit from one in the text. Soft hyphens in German web text and direction marks in Hebrew or Arabic text count as HIGH (QN-003), because the same characters split English keywords. The same holds for U+200B, which marks the word borders of Thai and Khmer, and for the vowel separator U+180E of Mongolian; without them such text can break its lines or shape its letters differently. HIGH are also the wide blank areas of pictures made of Braille cells (QN-014), and a variation selector that stayed behind when a conversion turned its emoji into `?` or another ASCII character (QN-013). The flattenings are visible so a caller can tell when a hit is a false positive, and the LOW/MEDIUM severities exist for exactly this calibration.
 
 **Clean run means.** A `scan` returning `healthy` means no rule fired. It is **origin-valid**, not **verified-safe**. A `wrap` that returns no hits does not prove the content is free of injection; it proves no rule in the current registry fired.
+
+## Changes since 0.1.0
+
+Version 0.2.0 finds more, and some results look different:
+
+- **Exit codes.** `scan` gives 1 and `needs-attention` when only LOW rules fire (QN-005, QN-011), such as for 64 times `x` or the glyph of an icon font. It was 0 and `healthy`. If LOW findings should not stop a script, read the severities from `scan --json`, not the exit code alone.
+- **Size.** Text over 1,048,576 characters is cut and gives QN-017, so `scan` exits 2; before, there was no limit. Raise it with `max_chars` or `--max-chars` if you expect longer text.
+- **New rules.** QN-013 to QN-017 are new, and QN-006, QN-007, QN-009 and QN-012 also see look-alike letters. QN-008 marks a comment opener without a closer, and QN-010 finds a tool call whose `arguments` come first with an object as the value. A joiner in ordinary spelling, one byte order mark at the start and ordinary runs below 256 characters no longer fire.
+- **Markers.** A long run keeps 16 characters and ends with its length, `[...x64]`; it kept 32 and ended with `[...]`. A tool block becomes `{[neutralised-tool-block]`; it was `[neutralised-tool-block] {`. Adapt code that searches `safe_text` for the old forms, or use `hits`, where the rule ids are the same.
+- **Source.** `q.source` is percent-encoded: `<CAB12@mail.example.com>` becomes `%3CCAB12@mail.example.com%3E`, and an accented letter in a path is encoded as well. If a rule fires on the source, `q.source` is a digest. Use `raw_source` where you compare or look up the source.
+- **Hits.** The same rule id can appear twice in `q.hits`, once for the text and once for the source. Code that builds a dictionary by rule id, or treats any hit as a finding in the text, has to look at `detail`: it is `"source"` for the source and empty for the text.
 
 ## How it is made
 

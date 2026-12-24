@@ -8,7 +8,8 @@
 - ``saferun run ...``           actually execute. rc = subprocess rc
                                 when it exits cleanly; rc 2 on
                                 refusal / timeout / output limit /
-                                failure to start.
+                                failure to start / output that
+                                could not be read.
 - Unknown flag                  rc 2.
 - A crash of saferun itself     rc 2, one line on stderr.
 """
@@ -119,9 +120,18 @@ def main(
     try:
         return _main(argv, stdout, stderr)
     except Exception as exc:
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
         err = stderr if stderr is not None else sys.stderr
-        text = ascii(str(exc))[1:-1]
-        err.write("saferun: internal error: %s: %s\n" % (type(exc).__name__, text))
+        try:
+            err.write("saferun: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
         return 2
 
 
@@ -205,6 +215,9 @@ def _main(
             return _report_failure("over_limit", e, ns.json, out, err)
         except RunSpawnFailed as e:
             return _report_failure("spawn_failed", e, ns.json, out, err)
+        except SafeRunError as e:
+            # The only plain SafeRunError of run(): output was lost.
+            return _report_failure("read_failed", e, ns.json, out, err)
 
         if ns.json:
             doc = result.to_json()
