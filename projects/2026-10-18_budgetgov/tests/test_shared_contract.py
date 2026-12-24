@@ -61,6 +61,20 @@ class PackageSurfaceTests(unittest.TestCase):
         self.assertTrue(callable(main))
 
 
+class PackagingMetadata(unittest.TestCase):
+    def test_licence_is_stated_in_the_current_form(self):
+        # setuptools stops supporting the table form, and refuses a
+        # licence classifier next to the new one.
+        with open(os.path.join(PKG_DIR, "pyproject.toml"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('\nlicense = "Apache-2.0"\n', text)
+        self.assertIn('\nlicense-files = ["LICENSE"]\n', text)
+        self.assertIn('\nrequires = ["setuptools>=77.0.3"]\n', text)
+        self.assertNotIn("License ::", text)
+        self.assertTrue(os.path.isfile(os.path.join(PKG_DIR, "LICENSE")))
+
+
 class SharedContractInvariants(unittest.TestCase):
     def test_help_returns_zero(self):
         r = _run("--help")

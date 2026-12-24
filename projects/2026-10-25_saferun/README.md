@@ -90,7 +90,7 @@ Exit codes:
 - `0` -- clean (verify: healthy; run: subprocess returned 0)
 - subprocess's own rc on `run`, if the subprocess exited and output / time limits were not tripped
 - `1` -- `verify` found MEDIUM-only findings
-- `2` -- `verify` found a HIGH finding, or `run` was refused, timed out, was stopped by `--kill-on-output-cap` or could not start the program, or an unknown flag
+- `2` -- `verify` found a HIGH finding, or `run` was refused, timed out, was stopped by `--kill-on-output-cap` or could not start the program. Also: an unknown flag, or a crash of saferun itself (one line, `saferun: internal error: ...`, on standard error)
 
 With `--json`, a `run` that ends with one of these failures prints one object in which `refused`, `timed_out`, `over_limit` or `spawn_failed` is `true`, with a `message`, and for a refusal the `scan`.
 

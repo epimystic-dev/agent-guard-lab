@@ -36,6 +36,7 @@ import time
 import uuid
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from . import _jsonguard
 from ._lock import FileLock
 from .types import Finding, RecordEntry, ScanResult, Severity, Verdict
 
@@ -146,7 +147,8 @@ def load_record(path: str) -> List[RecordEntry]:
     confuse 'empty' with 'corrupt'. verify_record is the diagnostic
     front door; load_record is strict. The tokens NaN, Infinity and
     -Infinity are read as numbers, because files written by 0.1.x may
-    hold them; verify_record reports them.
+    hold them; verify_record reports them. A line nested more than
+    256 levels deep fails to parse, on every Python version.
     """
     return _read_record(path)[0]
 
@@ -170,7 +172,7 @@ def _read_record(
             if not s:
                 continue
             try:
-                obj = json.loads(s, parse_constant=constant)
+                obj = _jsonguard.loads(s, parse_constant=constant)
             except RecursionError:
                 raise ValueError(
                     "record line " + str(lineno) + " is nested too deeply"

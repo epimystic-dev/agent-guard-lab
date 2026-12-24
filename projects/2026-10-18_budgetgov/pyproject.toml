@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "budgetgov"
-version = "0.2.0"
+version = "0.2.1"
 description = "Runtime budget governor for autonomous agents: token / time / call / spend caps with a hard fail-closed stop and a tamper-visible record."
 readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{name = "a human-machine hybrid intelligence"}]
 keywords = ["agents", "safety", "budget", "rate-limit", "circuit-breaker", "owasp-llm06"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",

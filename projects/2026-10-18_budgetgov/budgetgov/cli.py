@@ -9,7 +9,7 @@ Primary use is as a library; the CLI is small and purposeful:
 
 Exit codes follow the lab's CLI contract: 0 for a clean verify, 1 for
 NEEDS-ATTENTION, 2 for UNHEALTHY or an unreadable input, 2 for an
-unknown flag.
+unknown flag or a crash of budgetgov itself.
 """
 
 from __future__ import annotations
@@ -104,6 +104,21 @@ def main(
     argv: Optional[List[str]] = None,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
+) -> int:
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(argv, stdout, stderr)
+    except Exception as exc:
+        err = stderr if stderr is not None else sys.stderr
+        text = ascii(str(exc))[1:-1]
+        err.write("budgetgov: internal error: %s: %s\n" % (type(exc).__name__, text))
+        return 2
+
+
+def _main(
+    argv: Optional[List[str]],
+    stdout: Optional[TextIO],
+    stderr: Optional[TextIO],
 ) -> int:
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr

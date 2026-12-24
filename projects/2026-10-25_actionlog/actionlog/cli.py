@@ -15,6 +15,7 @@
 - ``actionlog append <path> --action <A> --payload <JSON>``
                                  append one record; rc 2 if refused.
 - Unknown flag                   rc 2.
+- A crash of actionlog itself    rc 2, one line on stderr.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import sys
 from typing import List, Optional, TextIO
 
 from . import __version__
-from .log import ActionLog
+from .log import MAX_DEPTH, ActionLog, _is_deeper
 from .types import (
     LogError,
     Record,
@@ -113,6 +114,21 @@ def main(
     argv: Optional[List[str]] = None,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
+) -> int:
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(argv, stdout, stderr)
+    except Exception as exc:
+        err = stderr if stderr is not None else sys.stderr
+        text = ascii(str(exc))[1:-1]
+        err.write("actionlog: internal error: %s: %s\n" % (type(exc).__name__, text))
+        return 2
+
+
+def _main(
+    argv: Optional[List[str]],
+    stdout: Optional[TextIO],
+    stderr: Optional[TextIO],
 ) -> int:
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
@@ -230,6 +246,11 @@ def main(
         return 0
 
     if ns.command == "append":
+        # Before json.loads, whose own limit depends on the Python version.
+        if _is_deeper(ns.payload, MAX_DEPTH):
+            err.write("actionlog: cannot append: payload is nested more than "
+                      + str(MAX_DEPTH) + " levels deep\n")
+            return 2
         try:
             payload = json.loads(ns.payload)
         except ValueError as e:

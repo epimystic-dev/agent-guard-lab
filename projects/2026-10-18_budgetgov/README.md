@@ -79,13 +79,13 @@ python -m budgetgov verify budget.jsonl
 python -m budgetgov tail budget.jsonl
 ```
 
-`verify` returns rc 0 on healthy, rc 1 on needs-attention (e.g. opened-but-never-closed), rc 2 on unhealthy (unreadable, seq gaps, numbers that are not JSON). It checks each session in the file on its own, and the messages of BGR-003, BGR-005 and BGR-006 start with `session N of M`. In lines without a `session` field, written by 0.1.x, an `opened` line with `seq` 1 starts the next session. The record is not cryptographically chained - compose it with a hash-chained ledger (e.g. from `governance-lab`) if that is what you need.
+`verify` returns rc 0 on healthy, rc 1 on needs-attention (e.g. opened-but-never-closed), rc 2 on unhealthy (unreadable, seq gaps, numbers that are not JSON). `tail` returns rc 0, or rc 2 if the file is unreadable. An unknown flag is rc 2, and so is a crash of budgetgov itself, which prints one line, `budgetgov: internal error: ...`, on standard error. `verify` checks each session in the file on its own, and the messages of BGR-003, BGR-005 and BGR-006 start with `session N of M`. In lines without a `session` field, written by 0.1.x, an `opened` line with `seq` 1 starts the next session. The record is not cryptographically chained - compose it with a hash-chained ledger (e.g. from `governance-lab`) if that is what you need.
 
 ## Rule registry (the `verify` surface)
 
 | Rule | Severity | What it fires on |
 |---|---|---|
-| BGR-001 | HIGH | record is unreadable or malformed |
+| BGR-001 | HIGH | record is unreadable or malformed, or a line is nested more than 256 levels deep |
 | BGR-002 | MEDIUM | record is empty |
 | BGR-003 | HIGH | within one session, seq numbers are not a monotonic 1..N sequence |
 | BGR-004 | MEDIUM | unknown record kind |

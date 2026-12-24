@@ -10,6 +10,7 @@
                                 refusal / timeout / output limit /
                                 failure to start.
 - Unknown flag                  rc 2.
+- A crash of saferun itself     rc 2, one line on stderr.
 """
 
 from __future__ import annotations
@@ -113,6 +114,21 @@ def main(
     argv: Optional[List[str]] = None,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
+) -> int:
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(argv, stdout, stderr)
+    except Exception as exc:
+        err = stderr if stderr is not None else sys.stderr
+        text = ascii(str(exc))[1:-1]
+        err.write("saferun: internal error: %s: %s\n" % (type(exc).__name__, text))
+        return 2
+
+
+def _main(
+    argv: Optional[List[str]],
+    stdout: Optional[TextIO],
+    stderr: Optional[TextIO],
 ) -> int:
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr

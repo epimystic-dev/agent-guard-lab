@@ -19,7 +19,7 @@ Public surface:
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from .log import ActionLog
 from .rules import ALL_RULES

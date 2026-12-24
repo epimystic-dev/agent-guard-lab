@@ -39,7 +39,7 @@ Each folder has its own README, tests and LICENSE; click through for install and
 | [`actionlog`](projects/2026-10-25_actionlog/) | Append-only SHA-256 hash-chained action audit: make tampering (edit, insert, delete, reorder) visible without a blockchain or signature chain | library |
 | [`doneproof`](projects/2026-12-23_doneproof/) | A guard for the word "done": write down what should be different outside, act, and have a separate reader confirm it before an agent or a script may report success | library |
 
-*The radar publishes every Monday.*
+*The radar publishes weekly.*
 
 ## How it is made (and what that means)
 
