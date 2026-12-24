@@ -42,11 +42,11 @@ This page is what CI and the publish gate hold a project to.
   hybrid intelligence.
 - A README with an honest scope section: what the tool does, what it does not do, and its
   real false-positive modes. A clean run is origin-valid, never verified-safe.
-- A permissive LICENSE in the project folder.
+- A permissive LICENSE in the project folder. For Apache-2.0 it is the official text without any
+  change; the copyright line stands in the README.
 
 ## How publishing works
 
 A build produces a project locally. A deterministic gate runs the checks above plus a
-de-brand / secret scan. A human approves the batch. Only then is it pushed, on a scheduled
-day, together with its row in the root README index. Daily maintenance commits land only on
-already-published projects.
+de-brand / secret scan. A human approves the batch. Only then is it pushed, together with its
+row in the root README index. Maintenance commits land only on already-published projects.

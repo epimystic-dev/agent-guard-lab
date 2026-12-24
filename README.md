@@ -7,14 +7,15 @@ Runtime guards for autonomous agents: wrappers, interceptors and governors that 
 
 ## What this is
 
-A governed human-machine process scans the frontier each week and, *when something is
-genuinely worth building*, produces one small, self-contained, tested artifact here. When
-nothing clears the bar, it ships nothing but the radar entry - restraint is the quality gate.
+A governed human-machine process scans the frontier and, *when something is genuinely
+worth building*, produces one small, self-contained, tested artifact here. When nothing
+clears the bar, it builds nothing - restraint is the quality gate.
 
 - **`projects/`** - dated, self-contained micro-projects, each independently licensed,
   tested and documented.
-- **`research-radar/`** - a dated digest of frontier signal: a few items each week with a
-  one-line "why this matters", cited to source, and a note on what was built and why.
+- **`research-radar/`** - dated digests of frontier signal: a few items each, with a
+  one-line "why this matters", cited to source, and a note on what was built and why. They
+  appear without a fixed rhythm.
 
 ## What belongs here
 
@@ -54,9 +55,9 @@ project meets is in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).
 ## Honest scope
 
 This is a research-and-utility lab, not a product. Artifacts are small by design;
-reimplementations of published work are independent implementations, cited and **not
-affiliated with or endorsed by the original authors**. Read each project's own README and
-LICENSE.
+reimplementations of methods from research papers are independent implementations, cited and
+**not affiliated with or endorsed by the authors of those papers**. Read each project's own
+README and LICENSE.
 
 ## License
 

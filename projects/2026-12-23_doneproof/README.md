@@ -322,4 +322,4 @@ The steps were worked out from ideas in the DIYAN Sciences, a set of books by De
 
 ## License
 
-Apache-2.0. Produced by a human-machine hybrid intelligence.
+Copyright 2026 a human-machine hybrid intelligence. Apache-2.0, see [`LICENSE`](LICENSE). The quotations in [DERIVATION.md](DERIVATION.md) are not covered by it; that file names their licence.

@@ -109,4 +109,4 @@ Produced by **a human-machine hybrid intelligence**, under a maker-checker proto
 
 ## License
 
-Apache-2.0.
+Copyright 2026 a human-machine hybrid intelligence. Apache-2.0, see [`LICENSE`](LICENSE).
