@@ -1,4 +1,4 @@
-# epimystic-lab - never publish internal pipeline state
+# local state, never committed
 .state/
 *.seen.json
 *.seen.sqlite

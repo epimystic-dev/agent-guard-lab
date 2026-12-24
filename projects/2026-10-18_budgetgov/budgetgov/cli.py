@@ -4,7 +4,8 @@ Primary use is as a library; the CLI is small and purposeful:
 
 - ``budgetgov verify <path>``   verify a record file and print a report.
 - ``budgetgov tail <path>``     print the last N entries as JSON.
-- ``budgetgov --help``          exits 0.
+- ``budgetgov --help``          exits 0; after a subcommand it prints
+                                the help of that subcommand.
 - ``budgetgov --version``       exits 0.
 
 Exit codes follow the lab's CLI contract: 0 for a clean verify, 1 for
@@ -17,7 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import List, Optional, TextIO
+from typing import Dict, List, Optional, TextIO, Tuple
 
 from . import __version__
 from .record import load_record, verify_record
@@ -39,7 +40,10 @@ def _render_char(ch: str) -> str:
     return "".join(out)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> Tuple[
+    argparse.ArgumentParser, Dict[str, argparse.ArgumentParser],
+]:
+    """The parser, and the parsers of the subcommands by name."""
     p = argparse.ArgumentParser(
         prog="budgetgov",
         description=(
@@ -62,7 +66,23 @@ def _build_parser() -> argparse.ArgumentParser:
     t.add_argument("-n", "--count", type=int, default=5,
                    help="how many entries (default 5)")
 
-    return p
+    return p, sub.choices
+
+
+def _help_parser(
+    parser: argparse.ArgumentParser,
+    commands: Dict[str, argparse.ArgumentParser],
+    args: List[str],
+) -> argparse.ArgumentParser:
+    """The parser whose help was asked for: that of the subcommand, if
+    one stands before the help flag, otherwise the main one.
+    """
+    for a in args:
+        if a in ("--help", "-h"):
+            break
+        if not a.startswith("-"):
+            return commands.get(a, parser)
+    return parser
 
 
 def _print_report(result, path: str, as_json: bool, out: TextIO) -> int:
@@ -132,14 +152,14 @@ def _main(
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
 
-    parser = _build_parser()
+    parser, commands = _build_parser()
 
     # argparse's own --help / --version paths call sys.exit() and
     # write to the real sys.stdout; intercept them before parse_args
     # so help / version respect our captured stdout.
     args = list(sys.argv[1:]) if argv is None else list(argv)
     if "--help" in args or "-h" in args:
-        parser.print_help(file=out)
+        _help_parser(parser, commands, args).print_help(file=out)
         return 0
     if "--version" in args:
         out.write("budgetgov " + __version__ + "\n")

@@ -33,6 +33,26 @@ class CliHelpVersion(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(out.strip().startswith("quarantine "))
 
+    def test_help_of_a_subcommand(self):
+        for argv, name, option in (
+            (["scan", "--help"], "scan", "--max-chars"),
+            (["scan", "-h"], "scan", "--json"),
+            (["wrap", "--help"], "wrap", "--provenance"),
+            (["wrap", "x.txt", "--source", "--help"], "wrap", "--source"),
+        ):
+            with self.subTest(argv=argv):
+                rc, out, _ = _run(*argv)
+                self.assertEqual(rc, 0)
+                self.assertIn("quarantine " + name, out)
+                self.assertIn(option, out)
+
+    def test_help_without_a_subcommand_before_it(self):
+        general = _run("--help")[1]
+        self.assertIn("{scan,wrap}", general)
+        for argv in (["--help", "scan"], ["-h"], ["no-such-command", "-h"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(_run(*argv)[1], general)
+
 
 class CliScan(unittest.TestCase):
     def _write(self, text, name="in.txt"):

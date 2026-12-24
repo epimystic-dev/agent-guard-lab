@@ -36,6 +36,27 @@ class CliHelpVersion(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("budgetgov", out)
 
+    def test_help_of_a_subcommand(self):
+        for argv, name, option in (
+            (["verify", "--help"], "verify", "--json"),
+            (["verify", "-h"], "verify", "--json"),
+            (["tail", "--help"], "tail", "--count"),
+            (["tail", "x.jsonl", "-n", "--help"], "tail", "--count"),
+            (["--version", "tail", "-h"], "tail", "--count"),
+        ):
+            with self.subTest(argv=argv):
+                rc, out, _ = _run(*argv)
+                self.assertEqual(rc, 0)
+                self.assertIn("budgetgov " + name, out)
+                self.assertIn(option, out)
+
+    def test_help_without_a_subcommand_before_it(self):
+        general = _run("--help")[1]
+        self.assertIn("{verify,tail}", general)
+        for argv in (["--help", "verify"], ["-h"], ["no-such-command", "-h"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(_run(*argv)[1], general)
+
 
 class CliVerify(unittest.TestCase):
     def test_verify_healthy(self):

@@ -55,7 +55,7 @@ with gov.session(label="my-run") as s:
 - **Reconcile after.** `after_call` replaces the whole reservation with the actual, so the unused part of an estimate is available again. If the call failed, pass zeros. If the actual overshot a cap, the session is sealed - the overshot call completed, but the next reservation is refused.
 - **NaN counts as plus infinity.** A configured cap refuses an estimate of NaN or infinity and seals the session; such an actual seals it too. A dimension without a cap is not affected. The caps themselves refuse NaN, infinity and `bool`; for no limit, pass `None` to `Governor`.
 - **Arguments are checked first.** `bool`, text and other non-numbers raise `TypeError`, negative numbers `ValueError`, before any counter changes. Values that `float()` accepts, such as `Decimal` or numpy scalars, are converted. A fraction of a token is rounded up.
-- **One-way seal.** Once sealed, `before_call` raises `SessionLocked`. There is no reset. The rule is from the lab's charter: a stop cannot be argued past.
+- **One-way seal.** Once sealed, `before_call` raises `SessionLocked`. There is no reset. The rule: a stop cannot be argued past.
 - **Cap-order on simultaneous overrun:** time, call, token, spend. Time is checked first because it is the only cap that can trip without any caller input.
 
 ## Overlapping calls: use the ticket
@@ -76,7 +76,10 @@ A caller can inspect the record after the fact:
 
 ```
 python -m budgetgov verify budget.jsonl
-python -m budgetgov tail budget.jsonl
+python -m budgetgov verify --json budget.jsonl    # the report as JSON
+python -m budgetgov tail budget.jsonl             # the last 5 entries
+python -m budgetgov tail -n 20 budget.jsonl       # the last 20 entries
+python -m budgetgov tail --help                   # the options of a subcommand
 ```
 
 `verify` returns rc 0 on healthy, rc 1 on needs-attention (e.g. opened-but-never-closed), rc 2 on unhealthy (unreadable, seq gaps, numbers that are not JSON). `tail` returns rc 0, or rc 2 if the file is unreadable. An unknown flag is rc 2, and so is a crash of budgetgov itself, which prints one line, `budgetgov: internal error: ...`, on standard error. Since 0.2.1 the exit code of a crash is 2 even if standard error cannot be written. `verify` checks each session in the file on its own, and the messages of BGR-003, BGR-005 and BGR-006 start with `session N of M`. In lines without a `session` field, written by 0.1.x, an `opened` line with `seq` 1 starts the next session. The record is not cryptographically chained - compose it with a hash-chained ledger (e.g. from `governance-lab`) if that is what you need.
@@ -102,6 +105,12 @@ python -m budgetgov tail budget.jsonl
 **False-positive modes.** The record's `BGR-006` ("opened but never closed") fires if a session was killed mid-run or is still running; this is informational and may be expected during crash analysis. `BGR-003` fires on a 0.1.x file in which several sessions wrote at the same time, because those lines carry no session id.
 
 **Clean run means.** A `verify` that returns `healthy` is origin-valid for the record file - it has the shape of a file written by one or more `budgetgov` sessions that each opened, ran, and closed, with monotonic seq numbers and known kinds. It is not a statement about whether the caller's declared estimates were honest.
+
+## Changes
+
+**0.2.2**
+
+- `--help` or `-h` after a subcommand prints the help of that subcommand with its options, as in `python -m budgetgov tail --help`. Before, it printed the general help.
 
 ## How it is made
 

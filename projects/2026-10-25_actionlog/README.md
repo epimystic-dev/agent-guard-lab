@@ -89,6 +89,7 @@ done.action   # none, newline-added, head-advanced or fragment-removed
 ```
 python -m actionlog --help
 python -m actionlog --version
+python -m actionlog verify   --help          # the options of a subcommand
 python -m actionlog verify   <path> [--json] [--require-head] [--expect-head SEQ:HASH]
 python -m actionlog show     <path> [--json]
 python -m actionlog recover  <path>
@@ -153,6 +154,12 @@ A clean `verify()` means **this chain is self-consistent and matches its sidecar
 - With `budgetgov`: use `actionlog` as the record substrate; call `log.append("budget.refused", {...})` from the caller when the governor seals, so the audit chain is tamper-evident. `budgetgov`'s own `budget.jsonl` writer is NOT tamper-evident; it is a simple JSONL for inspection.
 - With `saferun`: call `log.append("subprocess.run", {...})` before and after each `runner.run(argv)`.
 - With `quarantine`: call `log.append("ingest.wrapped", {...})` with the hits list after each `wrap()`.
+
+## Changes
+
+**0.2.2**
+
+- `--help` or `-h` after a subcommand prints the help of that subcommand with its options, as in `python -m actionlog verify --help`. Before, it printed the general help.
 
 ## How it is made
 

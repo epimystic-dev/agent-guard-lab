@@ -1,4 +1,4 @@
 python -m saferun verify --allowed python --workdir . -- rm -rf /
 # verdict: unhealthy
-# [HIGH] SR-002: argv[0] basename 'rm' is not in the allowlist
+# [HIGH] SR-002: argv[0] basename 'rm' is not in the allowlist (allowed basenames: python)
 # rc: 2

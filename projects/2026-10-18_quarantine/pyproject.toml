@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quarantine"
-version = "0.2.0"
+version = "0.2.1"
 description = "Provenance-wrapping and heuristic imperative-neutralisation for untrusted ingested text passed to an LLM or agent prompt."
 readme = "README.md"
 requires-python = ">=3.9"

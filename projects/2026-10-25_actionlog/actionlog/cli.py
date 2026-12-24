@@ -1,7 +1,8 @@
 """The actionlog CLI.
 
 - ``actionlog --version``        prints version, rc 0.
-- ``actionlog --help``           rc 0.
+- ``actionlog --help``           rc 0; after a subcommand it prints
+                                 the help of that subcommand.
 - ``actionlog verify <path>``    verify the chain; rc 0 clean, rc 2
                                  on any HIGH finding, rc 1 on MEDIUM
                                  only, rc 2 on unreadable input.
@@ -24,7 +25,7 @@ import argparse
 import json
 import os
 import sys
-from typing import List, Optional, TextIO
+from typing import Dict, List, Optional, TextIO, Tuple
 
 from . import __version__
 from .log import MAX_DEPTH, ActionLog, _is_deeper
@@ -48,7 +49,10 @@ def _render_char(s: str) -> str:
     return "".join(out)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> Tuple[
+    argparse.ArgumentParser, Dict[str, argparse.ArgumentParser],
+]:
+    """The parser, and the parsers of the subcommands by name."""
     p = argparse.ArgumentParser(
         prog="actionlog",
         description=(
@@ -87,7 +91,23 @@ def _build_parser() -> argparse.ArgumentParser:
     a.add_argument("--payload", default="{}",
                    help="JSON payload (default '{}'); must be a dict")
 
-    return p
+    return p, sub.choices
+
+
+def _help_parser(
+    parser: argparse.ArgumentParser,
+    commands: Dict[str, argparse.ArgumentParser],
+    args: List[str],
+) -> argparse.ArgumentParser:
+    """The parser whose help was asked for: that of the subcommand, if
+    one stands before the help flag, otherwise the main one.
+    """
+    for a in args:
+        if a in ("--help", "-h"):
+            break
+        if not a.startswith("-"):
+            return commands.get(a, parser)
+    return parser
 
 
 def _rc_for_verdict(verdict: Verdict) -> int:
@@ -143,10 +163,10 @@ def _main(
     err = stderr if stderr is not None else sys.stderr
 
     args = list(sys.argv[1:]) if argv is None else list(argv)
-    parser = _build_parser()
+    parser, commands = _build_parser()
 
     if "--help" in args or "-h" in args:
-        parser.print_help(file=out)
+        _help_parser(parser, commands, args).print_help(file=out)
         return 0
     if "--version" in args:
         out.write("actionlog " + __version__ + "\n")

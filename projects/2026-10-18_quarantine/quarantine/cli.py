@@ -4,7 +4,8 @@
 - ``quarantine wrap  <path>``      write the rendered-for-prompt form
                                    to stdout, with a header carrying
                                    provenance / source.
-- ``quarantine --help``            exits 0.
+- ``quarantine --help``            exits 0; after a subcommand it
+                                   prints the help of that subcommand.
 - ``quarantine --version``         exits 0.
 
 Exit codes of scan: 0 clean (no hits), 1 for MEDIUM/LOW hits only, 2
@@ -20,7 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import List, Optional, TextIO
+from typing import Dict, List, Optional, TextIO, Tuple
 
 from . import __version__
 from .rules import MAX_CHARS
@@ -67,7 +68,10 @@ def _max_chars(value: str) -> int:
     return number
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> Tuple[
+    argparse.ArgumentParser, Dict[str, argparse.ArgumentParser],
+]:
+    """The parser, and the parsers of the subcommands by name."""
     p = argparse.ArgumentParser(
         prog="quarantine",
         description=(
@@ -99,7 +103,23 @@ def _build_parser() -> argparse.ArgumentParser:
             help="cut the text to at most N characters "
                  "(default: %(default)s)")
 
-    return p
+    return p, sub.choices
+
+
+def _help_parser(
+    parser: argparse.ArgumentParser,
+    commands: Dict[str, argparse.ArgumentParser],
+    args: List[str],
+) -> argparse.ArgumentParser:
+    """The parser whose help was asked for: that of the subcommand, if
+    one stands before the help flag, otherwise the main one.
+    """
+    for a in args:
+        if a in ("--help", "-h"):
+            break
+        if not a.startswith("-"):
+            return commands.get(a, parser)
+    return parser
 
 
 def _read_file(path: str) -> str:
@@ -140,12 +160,12 @@ def _main(
     err = stderr if stderr is not None else sys.stderr
 
     args = list(sys.argv[1:]) if argv is None else list(argv)
-    parser = _build_parser()
+    parser, commands = _build_parser()
 
     # argparse's --help / --version write to the real sys.stdout and
     # call sys.exit(); intercept them so the captured stdout is used.
     if "--help" in args or "-h" in args:
-        parser.print_help(file=out)
+        _help_parser(parser, commands, args).print_help(file=out)
         return 0
     if "--version" in args:
         out.write("quarantine " + __version__ + "\n")

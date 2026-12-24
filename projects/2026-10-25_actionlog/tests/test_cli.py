@@ -45,6 +45,27 @@ class CliSmokeTests(unittest.TestCase):
         r = _run("--nope-not-a-flag")
         self.assertNotEqual(r.returncode, 0)
 
+    def test_help_of_a_subcommand(self):
+        for argv, name, option in (
+            (["verify", "--help"], "verify", "--expect-head"),
+            (["show", "-h"], "show", "--json"),
+            (["recover", "--help"], "recover", "path"),
+            (["append", "--help"], "append", "--payload"),
+            (["append", "x.jsonl", "--action", "-h"], "append", "--payload"),
+        ):
+            with self.subTest(argv=argv):
+                r = _run(*argv)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("actionlog " + name, r.stdout)
+                self.assertIn(option, r.stdout)
+
+    def test_help_without_a_subcommand_before_it(self):
+        general = _run("--help").stdout
+        self.assertIn("{verify,show,recover,append}", general)
+        for argv in (["--help", "verify"], ["-h"], ["no-such-command", "-h"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(_run(*argv).stdout, general)
+
 
 class CliVerifyTests(unittest.TestCase):
     def test_verify_clean(self):

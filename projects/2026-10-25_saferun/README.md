@@ -126,7 +126,7 @@ A guard that over-claims is worse than no guard, so these are explicit:
 
 - A **permitted command doing permitted things that happen to be destructive**. `python` is in the allowlist and `python -c "import shutil; shutil.rmtree('.')"` runs the whole command cleanly. The allowlist is argv[0]-shaped; semantic review of what the argv actually DOES is the caller's job.
 - **Filesystem isolation beyond cwd**. Setting `workdir=./safe` sets the subprocess's current directory; the subprocess can still read `/etc/passwd` or write `/tmp/x`. Use OS-level sandboxing (chroot, namespaces, containers) for real filesystem isolation.
-- **Network isolation**. The subprocess can still make outbound connections. Compose with an egress allowlist (see the lab's `egressgate` candidate).
+- **Network isolation**. The subprocess can still make outbound connections. Compose with an egress allowlist.
 - **Memory / CPU caps**. Enforce those at the OS layer (ulimit, cgroups).
 - **Signature verification** on the binary at argv[0]. `allowed_commands=["python"]` matches any binary named `python` outside the working directory; if a caller cares about which binary, pin the absolute path and the allowlist entry is that absolute path.
 - **TOCTOU against the binary**. Between the check and the start, a race may swap the binary at argv[0]. saferun does not pin the inode. Pair with a filesystem-integrity check for high-trust runs.

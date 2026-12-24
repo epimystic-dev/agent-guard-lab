@@ -83,11 +83,16 @@ The `source` comes from the attacker as often as the text does. So the rules run
 
 ```
 python -m quarantine scan <file>         # verify-only report
+python -m quarantine scan --json <file>  # the report as JSON
 python -m quarantine wrap <file>         # emit the wrapped-for-prompt form
+python -m quarantine wrap --provenance web --source https://example.com/post <file>    # name the origin in the open tag
 python -m quarantine scan --max-chars 5000000 <file>    # limit for a longer file; wrap takes it too
 python -m quarantine --version
 python -m quarantine --help
+python -m quarantine wrap --help         # the options of a subcommand
 ```
+
+Without `--provenance` and `--source`, the open tag of `wrap` says `provenance="unknown" source=""`. `--provenance` takes `web`, `file`, `email`, `retrieval`, `tool-output`, `user` or `unknown`.
 
 Exit codes of `scan`: 0 clean, 1 for MEDIUM/LOW-only hits, 2 for any HIGH hit. `wrap` exits 0 whatever the rules found, and writes UTF-8 on every system. Both exit 2 for an unreadable input, an unknown option, a `--max-chars` below 1 or an internal error. Text over the limit is cut: `scan` then reports QN-017 and exits 2, and `wrap` prints one line about it on standard error. The command line reads a CR as a line break and converts it, so `scan` reports QN-015 only for U+2028 and U+2029; the library reports all three.
 
@@ -120,6 +125,8 @@ It does not guarantee the downstream model will respect the boundary - that is t
 **Clean run means.** A `scan` returning `healthy` means no rule fired. It is **origin-valid**, not **verified-safe**. A `wrap` that returns no hits does not prove the content is free of injection; it proves no rule in the current registry fired.
 
 ## Changes since 0.1.0
+
+Version 0.2.1: `--help` or `-h` after a subcommand prints the help of that subcommand with its options, as in `python -m quarantine wrap --help`. Before, it printed the general help.
 
 Version 0.2.0 finds more, and some results look different:
 

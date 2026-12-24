@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 name: CI
 
 on:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - id: find
         # Every projects/<slug>/ that carries a tests/ directory is a test target.
-        # New weekly artifacts are picked up automatically -- no workflow edit needed.
+        # New projects are picked up automatically -- no workflow edit needed.
         run: |
           list=$(find projects -mindepth 2 -maxdepth 2 -type d -name tests \
                  | sed 's|/tests$||' | sort | jq -R -s -c 'split("\n") | map(select(length > 0))')
@@ -28,12 +28,13 @@ jobs:
     # A lab with no projects yet yields an empty matrix, which Actions treats as a failed run.
     # Skip the test job until the first project lands; the discover job still runs and passes.
     if: ${{ needs.discover.outputs.projects != '[]' }}
-    runs-on: ubuntu-latest
+    # The newest Ubuntu image has no Python 3.9 any more.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         project: ${{ fromJSON(needs.discover.outputs.projects) }}
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
